@@ -1,0 +1,236 @@
+---
+name: Barbearia Imperial Noir
+colors:
+  surface: '#121314'
+  surface-dim: '#121314'
+  surface-bright: '#39393a'
+  surface-container-lowest: '#0d0e0f'
+  surface-container-low: '#1b1c1d'
+  surface-container: '#1f2021'
+  surface-container-high: '#292a2b'
+  surface-container-highest: '#343536'
+  on-surface: '#e3e2e3'
+  on-surface-variant: '#d8c3ad'
+  inverse-surface: '#e3e2e3'
+  inverse-on-surface: '#303031'
+  outline: '#a08e7a'
+  outline-variant: '#534434'
+  surface-tint: '#ffb95f'
+  primary: '#ffc174'
+  on-primary: '#472a00'
+  primary-container: '#f59e0b'
+  on-primary-container: '#613b00'
+  inverse-primary: '#855300'
+  secondary: '#ffb77d'
+  on-secondary: '#4d2600'
+  secondary-container: '#d97707'
+  on-secondary-container: '#432100'
+  tertiary: '#ffbea0'
+  on-tertiary: '#561f00'
+  tertiary-container: '#f79a6c'
+  on-tertiary-container: '#72300a'
+  error: '#ffb4ab'
+  on-error: '#690005'
+  error-container: '#93000a'
+  on-error-container: '#ffdad6'
+  primary-fixed: '#ffddb8'
+  primary-fixed-dim: '#ffb95f'
+  on-primary-fixed: '#2a1700'
+  on-primary-fixed-variant: '#653e00'
+  secondary-fixed: '#ffdcc3'
+  secondary-fixed-dim: '#ffb77d'
+  on-secondary-fixed: '#2f1500'
+  on-secondary-fixed-variant: '#6e3900'
+  tertiary-fixed: '#ffdbcc'
+  tertiary-fixed-dim: '#ffb693'
+  on-tertiary-fixed: '#351000'
+  on-tertiary-fixed-variant: '#76330d'
+  background: '#121314'
+  on-background: '#e3e2e3'
+  surface-variant: '#343536'
+typography:
+  headline-xl:
+    fontFamily: Inter
+    fontSize: 36px
+    fontWeight: '800'
+    lineHeight: 44px
+    letterSpacing: -0.03em
+  headline-xl-mobile:
+    fontFamily: Inter
+    fontSize: 28px
+    fontWeight: '800'
+    lineHeight: 34px
+    letterSpacing: -0.025em
+  headline-lg:
+    fontFamily: Inter
+    fontSize: 28px
+    fontWeight: '700'
+    lineHeight: 36px
+    letterSpacing: -0.02em
+  headline-lg-mobile:
+    fontFamily: Inter
+    fontSize: 22px
+    fontWeight: '700'
+    lineHeight: 28px
+    letterSpacing: -0.015em
+  headline-md:
+    fontFamily: Inter
+    fontSize: 20px
+    fontWeight: '600'
+    lineHeight: 28px
+    letterSpacing: -0.01em
+  body-lg:
+    fontFamily: Inter
+    fontSize: 16px
+    fontWeight: '400'
+    lineHeight: 26px
+    letterSpacing: 0em
+  body-md:
+    fontFamily: Inter
+    fontSize: 14px
+    fontWeight: '400'
+    lineHeight: 22px
+    letterSpacing: 0em
+  body-sm:
+    fontFamily: Inter
+    fontSize: 12px
+    fontWeight: '400'
+    lineHeight: 18px
+    letterSpacing: 0.01em
+  label-lg:
+    fontFamily: Inter
+    fontSize: 14px
+    fontWeight: '600'
+    lineHeight: 20px
+    letterSpacing: 0.02em
+  label-md:
+    fontFamily: Inter
+    fontSize: 12px
+    fontWeight: '600'
+    lineHeight: 16px
+    letterSpacing: 0.04em
+  label-sm:
+    fontFamily: Inter
+    fontSize: 11px
+    fontWeight: '700'
+    lineHeight: 14px
+    letterSpacing: 0.08em
+rounded:
+  sm: 0.25rem
+  DEFAULT: 0.5rem
+  md: 0.75rem
+  lg: 1rem
+  xl: 1.5rem
+  full: 9999px
+spacing:
+  gutter: 1rem
+  gutter-mobile: 0.75rem
+  margin: 1.5rem
+  margin-mobile: 1rem
+  space-xs: 0.25rem
+  space-sm: 0.5rem
+  space-md: 1rem
+  space-lg: 1.5rem
+  space-xl: 2rem
+---
+
+## Brand & Style
+
+This design system embodies the sensory atmosphere of a high-end, contemporary gentleman's grooming atelier. Blending classic bespoke barbershop traditions with razor-sharp modern product execution, the design language communicates precision, craftsmanship, and quiet prestige.
+
+### Aesthetic Movement
+The aesthetic fuses **Modern Neo-Brutalism** restraint with **Tactile Luxury Dark Mode** and selective **Amber Glassmorphism**. Dark slate and obsidian surfaces form an immersive architectural canvas, punctuated by radiant warm amber illumination reminiscent of aged single-malt whisky and polished brass fixtures. Micro-details utilize hairline borders and disciplined alignment to project surgical precision.
+
+### Target Audience & Emotional Intent
+- **Audience:** Discerning modern men, executive professionals, and grooming connoisseurs who prioritize seamless, VIP-grade appointment booking, barber selection, and loyalty tracking.
+- **Emotional Target:** Trust, understated opulence, efficiency, and refined exclusivity. Every action feels deliberate, weighty, and definitive.
+- **Tone & Copy:** Portuguese (pt-BR) register characterized by refined hospitality, modern brevity, and bespoke tailoring nomenclature ("Agendar Horário", "Mestre Barbeiro", "Clube VIP", "Assinatura").
+
+## Colors
+
+The palette establishes an uncompromising dark-mode baseline engineered to eliminate visual fatigue while directing focus toward actionable scheduling milestones and premium tier affordances.
+
+### Palette Architecture
+- **Primary Accent (`#F59E0B`)**: Radiant Amber. Reserved for dominant actions, active scheduling slots, primary call-to-actions, and interactive indicators.
+- **Secondary Accent (`#D97706`)**: Warm Aged Ochre. Used for active focus outlines, hovered state highlights, VIP progress arcs, and dynamic micro-charts.
+- **Tertiary Accent (`#78350F`)**: Deep Burnished Cognac. Serves as rich surface fills, VIP badge gradients, and low-contrast background glows.
+- **Neutral Canvas (`#0C0D0E`)**: Obsidian Core. The primary canvas substrate.
+
+### Surface System
+- **Surface 0 (Canvas):** `#0C0D0E` — Root background.
+- **Surface 1 (Card Default):** `#151719` — Primary container surface with 1px border `#23272B`.
+- **Surface 2 (Elevated Floating):** `#1D2125` — Popovers, bottom sheets, active booking steps.
+- **Surface Amber Glow:** `rgba(245, 158, 11, 0.08)` to `rgba(245, 158, 11, 0.16)` overlay for active selections and VIP cards.
+
+### Text Contrast Tiers
+- **Text High Emphasis:** `#F3F4F6` (95% opacity) — Primary titles, barber names, prices.
+- **Text Medium Emphasis:** `#9CA3AF` (70% opacity) — Descriptions, secondary metadata, past appointments.
+- **Text Disabled / Hairline:** `#4B5563` (40% opacity) — Structural rules, inactive days, placeholder states.
+- **Text Accent:** `#FBBF24` — VIP indicators, selected booking times, ratings.
+
+## Typography
+
+The typography relies entirely on a disciplined implementation of **Inter**, using tightly-tracked heavy weights to achieve a sharp, industrial-luxe architectural voice without sacrificing mobile readability.
+
+### Type Hierarchy & Editorial Voice
+- **Display & Section Headers (`headline-xl`, `headline-lg`):** Extra-bold with negative tracking (`-0.02em` to `-0.03em`). Delivers deliberate impact for screen titles such as "Selecione o Mestre" or "Clube Imperial VIP".
+- **Component Subheads & Cards (`headline-md`, `label-lg`):** Crisp semi-bold proportions for service titles (e.g., "Barba Terapia Tradicional", "Corte Tesoura & Toalha Quente").
+- **Body & Metadata (`body-md`, `body-sm`):** Neutral gray scales for service duration, address data, and loyalty point logs.
+- **Labels & Micro-copy (`label-sm`):** Rendered in uppercase with generous tracking (`0.08em`) for status tags, VIP tiers ("MEMBRO OURO"), and data categories in analytics cards.
+
+## Layout & Spacing
+
+The layout model is governed by an 8-point geometric spatial scale engineered for native mobile and responsive viewport configurations.
+
+### Grid & Canvas Structure
+- **Mobile Handheld (360px - 480px):** Single-column dynamic viewport. Standard outer padding uses `margin-mobile` (16px), with internal interactive element gaps set via `gutter-mobile` (12px).
+- **Tablet & Large Formats (600px+):** Max-width bounded card containers (540px centered mobile shell) using `margin` (24px) to retain an intimate, app-centric ergonomics standard.
+- **Vertical Rhythm:** Fixed 8px increments. Compact list items use `space-sm` (8px), card internals leverage `space-md` (16px), and screen milestone segments are partitioned with `space-xl` (32px).
+
+## Elevation & Depth
+
+Depth is established through stacked obsidian luminance, razor-thin border illumination, and translucent amber backlight halos rather than heavy, muddy drop shadows.
+
+### Elevation Hierarchy
+- **Level 0 (Base Canvas):** Solid `#0C0D0E`.
+- **Level 1 (Structural Cards & Slots):** `#151719` layered with a uniform border `1px solid rgba(255, 255, 255, 0.07)`.
+- **Level 2 (Active Selections & Cards):** `#1D2125` with border `1px solid rgba(245, 158, 11, 0.4)` and ambient shadow `0 8px 24px -4px rgba(0, 0, 0, 0.6)`.
+- **Level 3 (Modals, Date Pickers & VIP Overlays):** Frosted charcoal glass: `background: rgba(21, 23, 25, 0.88)`, `backdrop-filter: blur(16px)`, border `1px solid rgba(245, 158, 11, 0.25)`, elevated by `0 16px 36px -6px rgba(0, 0, 0, 0.8)`.
+
+### Amber Luminous Accents
+For VIP club banners and confirmed booking summaries, an ambient directional glow (`radial-gradient(ellipse at top right, rgba(245, 158, 11, 0.12), transparent 70%)`) sits behind the surface content to impart a gilded, warm warmth.
+
+## Shapes
+
+The design system incorporates **Roundedness Level 2** (8px base corner radius), delivering a contemporary, masculine contour that bridges surgical razor lines with tactile touch targets.
+
+### Radius Token Mapping
+- **Inner Micro Controls (`rounded-sm`):** 4px — Service tag chips, calendar date cells, micro sparkline indicators.
+- **Base Components (`rounded-md`):** 8px (`0.5rem`) — Primary buttons, input fields, barber profile thumbnails, standard service listing cards.
+- **Structured Containers (`rounded-lg`):** 16px (`1rem`) — Bottom drawer sheets, VIP status passes, metric cards, floating scheduling summary bars.
+- **Outer Shells (`rounded-xl`):** 24px (`1.5rem`) — High-elevation dialogue overlays and modal popovers.
+
+## Components
+
+### Buttons
+- **Primary ("Agendar", "Confirmar Horário"):** Solid `#F59E0B` fill, `#0C0D0E` heavy text (`label-lg`), height 52px, `rounded-md` (8px). On press: subtle scale transform (0.98) with `#D97706` background shift.
+- **Secondary / Ghost ("Ver Detalhes", "Trocar Barbeiro"):** Transparent background, `1px solid rgba(255, 255, 255, 0.15)` border, `#F3F4F6` text. Active state transitions border to `#F59E0B`.
+- **VIP Action:** Gradient fill `linear-gradient(135deg, #F59E0B 0%, #B45309 100%)` with high-contrast obsidian typography and subtle specular border reflection.
+
+### Chips & Time Slots
+- **Horizontal Time Chips:** `#151719` container, 42px height, 1px neutral border. Unselected: `#9CA3AF` text. 
+- **Selected Time Chip:** `#F59E0B` outline, `rgba(245, 158, 11, 0.12)` background tint, `#F59E0B` text with an accompanying micro-dot indicator.
+- **Unavailable Chip:** Inactive `#0C0D0E` surface, strikethrough or muted `#4B5563` text, non-interactive.
+
+### Lists & Service Items
+- Single-line and two-line items featuring haircut/beard iconography or thumbnail on the left, service title and duration ("45 min") centrally, and amber-tinted price tag ("R$ 85,00") anchored right. Separated by hairline divider `rgba(255, 255, 255, 0.05)`.
+
+### Form Fields & Inputs
+- **Text & Dropdowns:** 50px height, background `#151719`, 1px solid `rgba(255, 255, 255, 0.09)`. Label rendered above in `label-sm` with text `#9CA3AF`. Focused state triggers 1px solid `#F59E0B` accompanied by a 2px diffuse amber outer focus ring (`rgba(245, 158, 11, 0.2)`).
+
+### Cards
+- **Barber Profile Card:** Dark charcoal `#151719` container housing barber photo with rounded 8px frame, badge rating (e.g., "★ 4.97" in `#F59E0B`), master title, and quick-book CTA.
+- **VIP Club Pass:** Brushed charcoal texture with golden gradient border, displaying loyalty points ("2.450 Pontos Imperial"), member rank ("Clube Black Ouro"), and dynamic barcode or tap-to-redeem token.
+
+### Analytics & Loyalty Charting
+- **Metric Widgets:** Dark container displaying monthly grooming velocity, cut frequency, and expenditure. Sparklines and area charts utilize `#F59E0B` stroke (2px) over a graduated amber fade (`rgba(245, 158, 11, 0.25)` to `transparent`).

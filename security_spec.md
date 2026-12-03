@@ -1,0 +1,24 @@
+# Security Specification — Barbearia IMPERADOR
+
+## 1. Data Invariants
+1. **Strict Identity Ownership**: Clients may only create and read their own `/clients/{uid}`, `/appointments/{id}`, `/vip_subscribers/{id}`, and `/notifications/{id}` records unless the requester is the verified bootstrapped owner (`jackson.tcrx@gmail.com`) or an authorized staff email explicitly included in `staffEmails`.
+2. **No Self-Assigned VIP or Free Points**: During `/clients/{uid}` creation, non-admin callers MUST start with `tier == 'Cliente Cadastrado'` and `points == 0`. Self-updates cannot alter `tier` or `ownerUid`.
+3. **Immutable Audit & Ownership Fields**: `ownerUid` and `serverCreatedAt` are strictly immutable after creation across all entities.
+4. **Terminal State Locking**: Cancelled appointments (`status == 'cancelled'`) cannot be reopened or modified by non-admin clients.
+5. **Bounded Arrays & Strict String Sizes**: Every string property enforces an explicit `.size()` ceiling, `resultPhotos` is capped at 6 compressed items, `staffEmails` is capped at 25 emails, and `bookedSlotKeys` is capped at 1000 keys.
+6. **Public Non-PII Isolation**: `/public_storefront/{docId}` only permits `get` on `'catalog'` and `'schedule'` (zero `list`, zero client emails/phones/PINs).
+7. **Server Timestamps**: `serverCreatedAt` and `serverUpdatedAt` must strictly equal `request.time`.
+
+## 2. The "Dirty Dozen" Adversarial Payloads (Expected: PERMISSION_DENIED)
+1. **Unauthenticated Write**: Writing `/appointments/appt-1` without `request.auth`.
+2. **Unverified Email Spoof**: Writing `/admins/spoof` with `email: 'jackson.tcrx@gmail.com'` when `email_verified == false`.
+3. **Self-Assigned VIP Tier on Signup**: Creating `/clients/{uid}` with `tier: 'Clube Black Imperial'`.
+4. **Free Welcome Points Injection**: Creating `/clients/{uid}` with `points: 500`.
+5. **Shadow Ghost Field Injection**: Creating `/appointments/appt-2` with an unknown field `isVerified: true`.
+6. **Owner UID Spoofing**: Creating `/appointments/appt-3` with `ownerUid` different from `request.auth.uid`.
+7. **Oversized Document ID Poisoning**: Creating `/appointments/` with a 200-char ID or invalid characters (`../bad`).
+8. **Cross-Client PII Scrape**: Calling `list` on `/clients` as a normal client without filtering to `ownerUid == request.auth.uid`.
+9. **Reopening Cancelled Appointment**: Non-admin client trying to update `status` from `'cancelled'` back to `'confirmed'`.
+10. **Tampering with Storefront Prices**: Non-admin client trying to update `/public_storefront/catalog` `servicesJson`.
+11. **Client Timestamp Forgery**: Creating `/appointments/appt-4` with a backdated `serverCreatedAt` instead of `request.time`.
+12. **Unbounded Array Bomb**: Updating `bookedSlotKeys` on `/public_storefront/schedule` with >1000 entries or non-string elements.

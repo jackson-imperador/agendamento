@@ -1,0 +1,730 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default-Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Global Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() && request.auth.token.email.lower() == 'jackson.tcrx@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin()
+        || (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isValidBoundedStringList(arr, maxItems) {
+      return arr is list
+        && arr.size() <= maxItems
+        && (arr.size() == 0 || arr[0] is string);
+    }
+
+    function isValidStaffEmails(arr) {
+      return arr is list
+        && arr.size() >= 1
+        && arr.size() <= 25
+        && arr[0] is string
+        && arr[0].size() <= 180;
+    }
+
+    // 3. Validation Blueprints
+    function isValidPublicStorefrontDoc(data) {
+      return data.keys().hasAll(['docType', 'serverUpdatedAt'])
+        && data.keys().hasOnly([
+          'docType',
+          'atelierConfigJson',
+          'servicesJson',
+          'barbersPublicJson',
+          'coursesJson',
+          'galleryItemsJson',
+          'vipConfigJson',
+          'pixConfigJson',
+          'rewardsJson',
+          'specialtiesJson',
+          'baseTimeSlots',
+          'blockedSlotsJson',
+          'bookedSlotKeys',
+          'serverUpdatedAt'
+        ])
+        && data.docType is string
+        && data.docType in ['catalog', 'schedule']
+        && data.serverUpdatedAt is timestamp
+        && (!('atelierConfigJson' in data) || (data.atelierConfigJson is string && data.atelierConfigJson.size() <= 15000))
+        && (!('servicesJson' in data) || (data.servicesJson is string && data.servicesJson.size() <= 80000))
+        && (!('barbersPublicJson' in data) || (data.barbersPublicJson is string && data.barbersPublicJson.size() <= 50000))
+        && (!('coursesJson' in data) || (data.coursesJson is string && data.coursesJson.size() <= 40000))
+        && (!('galleryItemsJson' in data) || (data.galleryItemsJson is string && data.galleryItemsJson.size() <= 350000))
+        && (!('vipConfigJson' in data) || (data.vipConfigJson is string && data.vipConfigJson.size() <= 25000))
+        && (!('pixConfigJson' in data) || (data.pixConfigJson is string && data.pixConfigJson.size() <= 150000))
+        && (!('rewardsJson' in data) || (data.rewardsJson is string && data.rewardsJson.size() <= 20000))
+        && (!('specialtiesJson' in data) || (data.specialtiesJson is string && data.specialtiesJson.size() <= 5000))
+        && (!('baseTimeSlots' in data) || isValidBoundedStringList(data.baseTimeSlots, 60))
+        && (!('blockedSlotsJson' in data) || (data.blockedSlotsJson is string && data.blockedSlotsJson.size() <= 50000))
+        && (!('bookedSlotKeys' in data) || isValidBoundedStringList(data.bookedSlotKeys, 1000));
+    }
+
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'serverCreatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'role', 'serverCreatedAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 180
+        && data.role is string && data.role in ['owner', 'admin']
+        && data.serverCreatedAt is timestamp;
+    }
+
+    function isValidClientProfile(data) {
+      return data.keys().hasAll([
+          'id',
+          'ownerUid',
+          'name',
+          'email',
+          'phone',
+          'memberCode',
+          'tier',
+          'points',
+          'joinedDate',
+          'staffEmails',
+          'serverCreatedAt',
+          'serverUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerUid',
+          'name',
+          'email',
+          'phone',
+          'memberCode',
+          'tier',
+          'points',
+          'joinedDate',
+          'staffEmails',
+          'serverCreatedAt',
+          'serverUpdatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerUid)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.email is string && data.email.size() <= 180
+        && data.phone is string && data.phone.size() <= 40
+        && data.memberCode is string && data.memberCode.size() >= 2 && data.memberCode.size() <= 32
+        && data.tier is string && data.tier in ['Cliente Cadastrado', 'Membro Prata', 'Membro Ouro', 'Clube Black Imperial']
+        && data.points is number && data.points >= 0 && data.points <= 1000000
+        && data.joinedDate is string && data.joinedDate.size() <= 40
+        && isValidStaffEmails(data.staffEmails)
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidAppointment(data) {
+      return data.keys().hasAll([
+          'id',
+          'ownerUid',
+          'staffEmails',
+          'serviceId',
+          'serviceName',
+          'barberId',
+          'barberName',
+          'date',
+          'dateFormatted',
+          'time',
+          'price',
+          'durationMinutes',
+          'status',
+          'clientName',
+          'clientPhone',
+          'createdAt',
+          'serverCreatedAt',
+          'serverUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerUid',
+          'staffEmails',
+          'serviceId',
+          'serviceName',
+          'barberId',
+          'barberName',
+          'date',
+          'dateFormatted',
+          'time',
+          'price',
+          'durationMinutes',
+          'status',
+          'paymentMethod',
+          'paymentType',
+          'pixAmount',
+          'pixStatus',
+          'paymentStatus',
+          'clientName',
+          'clientPhone',
+          'clientNotes',
+          'vipPlanId',
+          'vipPlanName',
+          'coveredByVipPlan',
+          'clientRating',
+          'clientReview',
+          'reviewedAt',
+          'resultPhotos',
+          'createdAt',
+          'serverCreatedAt',
+          'serverUpdatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerUid)
+        && isValidStaffEmails(data.staffEmails)
+        && data.serviceId is string && data.serviceId.size() <= 128
+        && data.serviceName is string && data.serviceName.size() <= 140
+        && data.barberId is string && data.barberId.size() <= 128
+        && data.barberName is string && data.barberName.size() <= 120
+        && data.date is string && data.date.size() <= 20
+        && data.dateFormatted is string && data.dateFormatted.size() <= 40
+        && data.time is string && data.time.size() <= 20
+        && data.price is number && data.price >= 0 && data.price <= 50000
+        && data.durationMinutes is number && data.durationMinutes >= 1 && data.durationMinutes <= 600
+        && data.status is string && data.status in ['confirmed', 'in_progress', 'completed', 'cancelled']
+        && (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod in ['pix', 'presencial']))
+        && (!('paymentType' in data) || (data.paymentType is string && data.paymentType in ['sinal', 'total', 'presencial']))
+        && (!('pixAmount' in data) || (data.pixAmount is number && data.pixAmount >= 0 && data.pixAmount <= 50000))
+        && (!('pixStatus' in data) || (data.pixStatus is string && data.pixStatus in ['pending', 'paid']))
+        && (!('paymentStatus' in data) || (data.paymentStatus is string && data.paymentStatus in ['pending', 'paid']))
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 120
+        && data.clientPhone is string && data.clientPhone.size() <= 40
+        && (!('clientNotes' in data) || (data.clientNotes is string && data.clientNotes.size() <= 500))
+        && (!('vipPlanId' in data) || (data.vipPlanId is string && data.vipPlanId.size() <= 40))
+        && (!('vipPlanName' in data) || (data.vipPlanName is string && data.vipPlanName.size() <= 80))
+        && (!('coveredByVipPlan' in data) || data.coveredByVipPlan is bool)
+        && (!('clientRating' in data) || (data.clientRating is number && data.clientRating >= 1 && data.clientRating <= 5))
+        && (!('clientReview' in data) || (data.clientReview is string && data.clientReview.size() <= 500))
+        && (!('reviewedAt' in data) || (data.reviewedAt is string && data.reviewedAt.size() <= 60))
+        && (!('resultPhotos' in data) || isValidBoundedStringList(data.resultPhotos, 6))
+        && data.createdAt is string && data.createdAt.size() <= 60
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidVipSubscriber(data) {
+      return data.keys().hasAll([
+          'id',
+          'ownerUid',
+          'staffEmails',
+          'clientName',
+          'clientPhone',
+          'planId',
+          'status',
+          'startedAt',
+          'serverCreatedAt',
+          'serverUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerUid',
+          'staffEmails',
+          'clientName',
+          'clientPhone',
+          'planId',
+          'status',
+          'startedAt',
+          'validUntil',
+          'notes',
+          'serverCreatedAt',
+          'serverUpdatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerUid)
+        && isValidStaffEmails(data.staffEmails)
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 120
+        && data.clientPhone is string && data.clientPhone.size() <= 40
+        && data.planId is string && data.planId.size() >= 1 && data.planId.size() <= 40
+        && data.status is string && data.status in ['active', 'expired', 'cancelled']
+        && data.startedAt is string && data.startedAt.size() <= 40
+        && (!('validUntil' in data) || (data.validUntil is string && data.validUntil.size() <= 40))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 400))
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidBlockedClient(data) {
+      return data.keys().hasAll([
+          'id',
+          'staffEmails',
+          'name',
+          'phone',
+          'reason',
+          'blockedBy',
+          'blockedAt',
+          'serverCreatedAt',
+          'serverUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'staffEmails',
+          'name',
+          'phone',
+          'email',
+          'reason',
+          'reasonDetails',
+          'blockedBy',
+          'blockedAt',
+          'serverCreatedAt',
+          'serverUpdatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidStaffEmails(data.staffEmails)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.phone is string && data.phone.size() <= 40
+        && (!('email' in data) || (data.email is string && data.email.size() <= 180))
+        && data.reason is string && data.reason in ['falta_pagamento', 'falta_respeito', 'no_show', 'outro']
+        && (!('reasonDetails' in data) || (data.reasonDetails is string && data.reasonDetails.size() <= 400))
+        && data.blockedBy is string && data.blockedBy.size() <= 120
+        && data.blockedAt is string && data.blockedAt.size() <= 40
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidBarberNotification(data) {
+      return data.keys().hasAll([
+          'id',
+          'ownerUid',
+          'staffEmails',
+          'barberId',
+          'appointmentId',
+          'clientName',
+          'clientPhone',
+          'serviceName',
+          'date',
+          'dateFormatted',
+          'time',
+          'price',
+          'read',
+          'createdAt',
+          'serverCreatedAt',
+          'serverUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerUid',
+          'staffEmails',
+          'barberId',
+          'appointmentId',
+          'clientName',
+          'clientPhone',
+          'serviceName',
+          'date',
+          'dateFormatted',
+          'time',
+          'price',
+          'read',
+          'createdAt',
+          'serverCreatedAt',
+          'serverUpdatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerUid)
+        && isValidStaffEmails(data.staffEmails)
+        && data.barberId is string && data.barberId.size() <= 128
+        && data.appointmentId is string && data.appointmentId.size() <= 128
+        && data.clientName is string && data.clientName.size() <= 120
+        && data.clientPhone is string && data.clientPhone.size() <= 40
+        && data.serviceName is string && data.serviceName.size() <= 140
+        && data.date is string && data.date.size() <= 20
+        && data.dateFormatted is string && data.dateFormatted.size() <= 40
+        && data.time is string && data.time.size() <= 20
+        && data.price is number && data.price >= 0 && data.price <= 50000
+        && data.read is bool
+        && data.createdAt is string && data.createdAt.size() <= 60
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidClientPhoto(data) {
+      return data.keys().hasAll([
+          'id',
+          'ownerUid',
+          'staffEmails',
+          'clientName',
+          'clientPhone',
+          'barberName',
+          'title',
+          'imageUrl',
+          'createdAt',
+          'serverCreatedAt',
+          'serverUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerUid',
+          'staffEmails',
+          'clientName',
+          'clientPhone',
+          'barberName',
+          'title',
+          'imageUrl',
+          'createdAt',
+          'serverCreatedAt',
+          'serverUpdatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerUid)
+        && isValidStaffEmails(data.staffEmails)
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 120
+        && data.clientPhone is string && data.clientPhone.size() <= 40
+        && data.barberName is string && data.barberName.size() <= 120
+        && data.title is string && data.title.size() <= 160
+        && data.imageUrl is string && data.imageUrl.size() >= 5 && data.imageUrl.size() <= 300000
+        && data.createdAt is string && data.createdAt.size() <= 60
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    // 4. Collection Matches
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    match /public_storefront/{docId} {
+      allow get: if isValidId(docId) && docId in ['catalog', 'schedule'];
+      allow list: if false;
+      allow create: if isAdmin()
+        && isValidId(docId)
+        && docId in ['catalog', 'schedule']
+        && isValidPublicStorefrontDoc(incoming())
+        && incoming().serverUpdatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(docId)
+        && docId in ['catalog', 'schedule']
+        && isValidPublicStorefrontDoc(incoming())
+        && incoming().docType == existing().docType
+        && incoming().serverUpdatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            docId == 'schedule'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['bookedSlotKeys', 'serverUpdatedAt'])
+            && incoming().bookedSlotKeys.size() <= existing().bookedSlotKeys.size() + 1
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && (isBootstrappedAdmin() || (isVerifiedUser() && request.auth.uid == uid));
+      allow list: if isBootstrappedAdmin();
+      allow create: if isBootstrappedAdmin()
+        && isValidId(uid)
+        && isValidAdminUser(incoming())
+        && incoming().uid == uid
+        && incoming().serverCreatedAt == request.time;
+      allow update, delete: if isBootstrappedAdmin();
+    }
+
+    match /clients/{clientId} {
+      allow get: if isValidId(clientId)
+        && isVerifiedUser()
+        && (
+          isAdmin()
+          || existing().ownerUid == request.auth.uid
+          || request.auth.token.email.lower() in existing().staffEmails
+        );
+      allow list: if isVerifiedUser()
+        && (
+          isBootstrappedAdmin()
+          || resource.data.ownerUid == request.auth.uid
+          || request.auth.token.email.lower() in resource.data.staffEmails
+        );
+      allow create: if isVerifiedUser()
+        && isValidId(clientId)
+        && isValidClientProfile(incoming())
+        && incoming().id == clientId
+        && incoming().serverCreatedAt == request.time
+        && incoming().serverUpdatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            incoming().ownerUid == request.auth.uid
+            && clientId == request.auth.uid
+            && incoming().tier == 'Cliente Cadastrado'
+            && incoming().points == 0
+          )
+        );
+      allow update: if isVerifiedUser()
+        && isValidId(clientId)
+        && isValidClientProfile(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().serverCreatedAt == existing().serverCreatedAt
+        && incoming().serverUpdatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            existing().ownerUid == request.auth.uid
+            && incoming().tier == existing().tier
+            && (
+              (
+                incoming().points == existing().points
+                && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'email', 'serverUpdatedAt'])
+              )
+              || (
+                incoming().points >= existing().points
+                && incoming().points <= existing().points + 1000
+                && incoming().diff(existing()).affectedKeys().hasOnly(['points', 'serverUpdatedAt'])
+              )
+            )
+          )
+          || (
+            request.auth.token.email.lower() in existing().staffEmails
+            && incoming().diff(existing()).affectedKeys().hasOnly(['tier', 'points', 'serverUpdatedAt'])
+          )
+        );
+      allow delete: if isAdmin();
+    }
+
+    match /appointments/{appointmentId} {
+      allow get: if isValidId(appointmentId)
+        && isVerifiedUser()
+        && (
+          isAdmin()
+          || existing().ownerUid == request.auth.uid
+          || request.auth.token.email.lower() in existing().staffEmails
+        );
+      allow list: if isVerifiedUser()
+        && (
+          isBootstrappedAdmin()
+          || resource.data.ownerUid == request.auth.uid
+          || request.auth.token.email.lower() in resource.data.staffEmails
+        );
+      allow create: if isVerifiedUser()
+        && isValidId(appointmentId)
+        && isValidAppointment(incoming())
+        && incoming().id == appointmentId
+        && incoming().serverCreatedAt == request.time
+        && incoming().serverUpdatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            incoming().ownerUid == request.auth.uid
+            && incoming().status == 'confirmed'
+          )
+        );
+      allow update: if isVerifiedUser()
+        && isValidId(appointmentId)
+        && isValidAppointment(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().serverCreatedAt == existing().serverCreatedAt
+        && incoming().serverUpdatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            existing().status != 'cancelled'
+            && (
+              (
+                request.auth.token.email.lower() in existing().staffEmails
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentStatus', 'pixStatus', 'resultPhotos', 'serverUpdatedAt'])
+              )
+              || (
+                existing().ownerUid == request.auth.uid
+                && (
+                  (
+                    existing().status == 'confirmed'
+                    && incoming().status == 'cancelled'
+                    && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'serverUpdatedAt'])
+                  )
+                  || (
+                    incoming().status == existing().status
+                    && incoming().diff(existing()).affectedKeys().hasOnly(['clientRating', 'clientReview', 'reviewedAt', 'serverUpdatedAt'])
+                  )
+                  || (
+                    incoming().status == existing().status
+                    && incoming().diff(existing()).affectedKeys().hasOnly(['paymentMethod', 'paymentType', 'pixAmount', 'pixStatus', 'serverUpdatedAt'])
+                  )
+                )
+              )
+            )
+          )
+        );
+      allow delete: if isAdmin();
+    }
+
+    match /vip_subscribers/{subscriberId} {
+      allow get: if isValidId(subscriberId)
+        && isVerifiedUser()
+        && (
+          isAdmin()
+          || existing().ownerUid == request.auth.uid
+          || request.auth.token.email.lower() in existing().staffEmails
+        );
+      allow list: if isVerifiedUser()
+        && (
+          isBootstrappedAdmin()
+          || resource.data.ownerUid == request.auth.uid
+          || request.auth.token.email.lower() in resource.data.staffEmails
+        );
+      allow create: if isVerifiedUser()
+        && isValidId(subscriberId)
+        && isValidVipSubscriber(incoming())
+        && incoming().id == subscriberId
+        && incoming().serverCreatedAt == request.time
+        && incoming().serverUpdatedAt == request.time
+        && (
+          isAdmin()
+          || incoming().ownerUid == request.auth.uid
+        );
+      allow update: if isVerifiedUser()
+        && isValidId(subscriberId)
+        && isValidVipSubscriber(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().serverCreatedAt == existing().serverCreatedAt
+        && incoming().serverUpdatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            request.auth.token.email.lower() in existing().staffEmails
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'validUntil', 'notes', 'serverUpdatedAt'])
+          )
+        );
+      allow delete: if isAdmin();
+    }
+
+    match /blocked_clients/{blockId} {
+      allow get: if isValidId(blockId)
+        && isVerifiedUser()
+        && (
+          isAdmin()
+          || request.auth.token.email.lower() in existing().staffEmails
+        );
+      allow list: if isVerifiedUser()
+        && (
+          isBootstrappedAdmin()
+          || request.auth.token.email.lower() in resource.data.staffEmails
+        );
+      allow create: if isVerifiedUser()
+        && isValidId(blockId)
+        && isValidBlockedClient(incoming())
+        && incoming().id == blockId
+        && incoming().serverCreatedAt == request.time
+        && incoming().serverUpdatedAt == request.time
+        && (
+          isAdmin()
+          || request.auth.token.email.lower() in incoming().staffEmails
+        );
+      allow update: if isVerifiedUser()
+        && isValidId(blockId)
+        && isValidBlockedClient(incoming())
+        && incoming().id == existing().id
+        && incoming().serverCreatedAt == existing().serverCreatedAt
+        && incoming().serverUpdatedAt == request.time
+        && (
+          isAdmin()
+          || request.auth.token.email.lower() in existing().staffEmails
+        );
+      allow delete: if isAdmin() || (isVerifiedUser() && request.auth.token.email.lower() in existing().staffEmails);
+    }
+
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId)
+        && isVerifiedUser()
+        && (
+          isAdmin()
+          || existing().ownerUid == request.auth.uid
+          || request.auth.token.email.lower() in existing().staffEmails
+        );
+      allow list: if isVerifiedUser()
+        && (
+          isBootstrappedAdmin()
+          || resource.data.ownerUid == request.auth.uid
+          || request.auth.token.email.lower() in resource.data.staffEmails
+        );
+      allow create: if isVerifiedUser()
+        && isValidId(notificationId)
+        && isValidBarberNotification(incoming())
+        && incoming().id == notificationId
+        && incoming().serverCreatedAt == request.time
+        && incoming().serverUpdatedAt == request.time
+        && (
+          isAdmin()
+          || incoming().ownerUid == request.auth.uid
+        );
+      allow update: if isVerifiedUser()
+        && isValidId(notificationId)
+        && isValidBarberNotification(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().serverCreatedAt == existing().serverCreatedAt
+        && incoming().serverUpdatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            request.auth.token.email.lower() in existing().staffEmails
+            && incoming().diff(existing()).affectedKeys().hasOnly(['read', 'serverUpdatedAt'])
+          )
+        );
+      allow delete: if isAdmin();
+    }
+
+    match /client_photos/{photoId} {
+      allow get: if isValidId(photoId)
+        && isVerifiedUser()
+        && (
+          isAdmin()
+          || existing().ownerUid == request.auth.uid
+          || request.auth.token.email.lower() in existing().staffEmails
+        );
+      allow list: if isVerifiedUser()
+        && (
+          isBootstrappedAdmin()
+          || resource.data.ownerUid == request.auth.uid
+          || request.auth.token.email.lower() in resource.data.staffEmails
+        );
+      allow create: if isVerifiedUser()
+        && isValidId(photoId)
+        && isValidClientPhoto(incoming())
+        && incoming().id == photoId
+        && incoming().serverCreatedAt == request.time
+        && incoming().serverUpdatedAt == request.time
+        && (
+          isAdmin()
+          || request.auth.token.email.lower() in incoming().staffEmails
+        );
+      allow update: if isVerifiedUser()
+        && isValidId(photoId)
+        && isValidClientPhoto(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().serverCreatedAt == existing().serverCreatedAt
+        && incoming().serverUpdatedAt == request.time
+        && (
+          isAdmin()
+          || request.auth.token.email.lower() in existing().staffEmails
+        );
+      allow delete: if isAdmin() || (isVerifiedUser() && request.auth.token.email.lower() in existing().staffEmails);
+    }
+  }
+}

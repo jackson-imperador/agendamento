@@ -1,0 +1,559 @@
+{
+  "entities": {
+    "PublicStorefrontDoc": {
+      "title": "PublicStorefrontDoc",
+      "description": "Public non-PII barbershop catalog, configuration, and schedule availability document",
+      "type": "object",
+      "properties": {
+        "docType": {
+          "type": "string",
+          "enum": ["catalog", "schedule"],
+          "description": "Storefront document type"
+        },
+        "atelierConfigJson": {
+          "type": "string",
+          "maxLength": 15000,
+          "description": "Serialized non-PII barbershop storefront configuration"
+        },
+        "servicesJson": {
+          "type": "string",
+          "maxLength": 80000,
+          "description": "Serialized barbershop services catalog"
+        },
+        "barbersPublicJson": {
+          "type": "string",
+          "maxLength": 50000,
+          "description": "Serialized public barber showcase cards without private PINs"
+        },
+        "coursesJson": {
+          "type": "string",
+          "maxLength": 40000,
+          "description": "Serialized barber academy courses"
+        },
+        "galleryItemsJson": {
+          "type": "string",
+          "maxLength": 350000,
+          "description": "Serialized gallery showcase items"
+        },
+        "vipConfigJson": {
+          "type": "string",
+          "maxLength": 25000,
+          "description": "Serialized VIP club plans and rules"
+        },
+        "pixConfigJson": {
+          "type": "string",
+          "maxLength": 150000,
+          "description": "Serialized Pix payment settings"
+        },
+        "rewardsJson": {
+          "type": "string",
+          "maxLength": 20000,
+          "description": "Serialized loyalty rewards catalog"
+        },
+        "specialtiesJson": {
+          "type": "string",
+          "maxLength": 5000,
+          "description": "Serialized specialty filter categories"
+        },
+        "baseTimeSlots": {
+          "type": "array",
+          "description": "Base booking time slots list"
+        },
+        "blockedSlotsJson": {
+          "type": "string",
+          "maxLength": 50000,
+          "description": "Serialized blocked schedule slots"
+        },
+        "bookedSlotKeys": {
+          "type": "array",
+          "description": "Anonymized occupied slot keys in barberId|YYYY-MM-DD|HH:mm format"
+        },
+        "serverUpdatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update"
+        }
+      },
+      "required": ["docType", "serverUpdatedAt"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized barbershop administrator account",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "admin"]
+        },
+        "serverCreatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "role", "serverCreatedAt"]
+    },
+    "ClientProfile": {
+      "title": "ClientProfile",
+      "description": "Registered barbershop client profile with loyalty points and staff visibility list",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "memberCode": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "tier": {
+          "type": "string",
+          "enum": ["Cliente Cadastrado", "Membro Prata", "Membro Ouro", "Clube Black Imperial"]
+        },
+        "points": {
+          "type": "number"
+        },
+        "joinedDate": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "staffEmails": {
+          "type": "array",
+          "description": "Authorized owner and barber emails allowed to view client benefits"
+        },
+        "serverCreatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "serverUpdatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerUid", "name", "email", "phone", "memberCode", "tier", "points", "joinedDate", "staffEmails", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "Appointment": {
+      "title": "Appointment",
+      "description": "Barbershop appointment record synced across client, barber, and owner devices",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "staffEmails": {
+          "type": "array",
+          "description": "Authorized owner and barber emails"
+        },
+        "serviceId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "serviceName": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "barberId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "barberName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "date": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "dateFormatted": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "time": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "price": {
+          "type": "number"
+        },
+        "durationMinutes": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["confirmed", "in_progress", "completed", "cancelled"]
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["pix", "presencial"]
+        },
+        "paymentType": {
+          "type": "string",
+          "enum": ["sinal", "total", "presencial"]
+        },
+        "pixAmount": {
+          "type": "number"
+        },
+        "pixStatus": {
+          "type": "string",
+          "enum": ["pending", "paid"]
+        },
+        "paymentStatus": {
+          "type": "string",
+          "enum": ["pending", "paid"]
+        },
+        "clientName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "clientPhone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "clientNotes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "vipPlanId": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "vipPlanName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "coveredByVipPlan": {
+          "type": "boolean"
+        },
+        "clientRating": {
+          "type": "number"
+        },
+        "clientReview": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "reviewedAt": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "resultPhotos": {
+          "type": "array",
+          "description": "Compressed service result photo URLs attached by barbers"
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "serverCreatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "serverUpdatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerUid", "staffEmails", "serviceId", "serviceName", "barberId", "barberName", "date", "dateFormatted", "time", "price", "durationMinutes", "status", "clientName", "clientPhone", "createdAt", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "VipSubscriber": {
+      "title": "VipSubscriber",
+      "description": "Paid VIP club membership record",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "staffEmails": {
+          "type": "array"
+        },
+        "clientName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "clientPhone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "planId": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "expired", "cancelled"]
+        },
+        "startedAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "validUntil": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "serverCreatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "serverUpdatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerUid", "staffEmails", "clientName", "clientPhone", "planId", "status", "startedAt", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "BlockedClient": {
+      "title": "BlockedClient",
+      "description": "Blocked client restriction managed by owner or barber",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "staffEmails": {
+          "type": "array"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "reason": {
+          "type": "string",
+          "enum": ["falta_pagamento", "falta_respeito", "no_show", "outro"]
+        },
+        "reasonDetails": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "blockedBy": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "blockedAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "serverCreatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "serverUpdatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "staffEmails", "name", "phone", "reason", "blockedBy", "blockedAt", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "BarberNotification": {
+      "title": "BarberNotification",
+      "description": "Real-time booking alert sent to barber and owner devices",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "staffEmails": {
+          "type": "array"
+        },
+        "barberId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "appointmentId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "clientName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "clientPhone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "serviceName": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "date": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "dateFormatted": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "time": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "price": {
+          "type": "number"
+        },
+        "read": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "serverCreatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "serverUpdatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerUid", "staffEmails", "barberId", "appointmentId", "clientName", "clientPhone", "serviceName", "date", "dateFormatted", "time", "price", "read", "createdAt", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "ClientPhoto": {
+      "title": "ClientPhoto",
+      "description": "Service result photo sent by barber directly to client profile",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "staffEmails": {
+          "type": "array"
+        },
+        "clientName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "clientPhone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "barberName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 300000
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "serverCreatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "serverUpdatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerUid", "staffEmails", "clientName", "clientPhone", "barberName", "title", "imageUrl", "createdAt", "serverCreatedAt", "serverUpdatedAt"]
+    }
+  },
+  "firestore": {
+    "/public_storefront/{docId}": {
+      "schema": { "$ref": "#/entities/PublicStorefrontDoc" },
+      "description": "Public barbershop catalog and occupied schedule slot keys"
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Administrator role documents"
+    },
+    "/clients/{clientId}": {
+      "schema": { "$ref": "#/entities/ClientProfile" },
+      "description": "Registered client accounts and loyalty points"
+    },
+    "/appointments/{appointmentId}": {
+      "schema": { "$ref": "#/entities/Appointment" },
+      "description": "Client bookings, reviews, payment status, and barber service photos"
+    },
+    "/vip_subscribers/{subscriberId}": {
+      "schema": { "$ref": "#/entities/VipSubscriber" },
+      "description": "Active and historical paid VIP subscriptions"
+    },
+    "/blocked_clients/{blockId}": {
+      "schema": { "$ref": "#/entities/BlockedClient" },
+      "description": "Blocked client directory managed by staff"
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/BarberNotification" },
+      "description": "Real-time appointment call alerts for barbers"
+    },
+    "/client_photos/{photoId}": {
+      "schema": { "$ref": "#/entities/ClientPhoto" },
+      "description": "Service photos uploaded by barbers for client profiles"
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Barbearia Imperial Noir",
+  "description": "Atelier de barbearia contemporânea e agendamento VIP com clube de benefícios e mestres barbeiros.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

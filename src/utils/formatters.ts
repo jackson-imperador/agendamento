@@ -1,0 +1,275 @@
+import { Appointment, BlockedSlot, SlotAvailability } from '../types';
+
+export function formatCurrencyBRL(amount: number): string {
+  return new Intl.NumberFormat('pt-BR', {
+    style: 'currency',
+    currency: 'BRL',
+    minimumFractionDigits: 2
+  }).format(amount);
+}
+
+export function formatBrazilPhone(value: string): string {
+  const digits = (value || '').replace(/\D/g, '').slice(0, 11);
+  if (digits.length === 0) return '';
+  if (digits.length <= 2) return `(${digits}`;
+  if (digits.length <= 6) return `(${digits.slice(0, 2)}) ${digits.slice(2)}`;
+  if (digits.length <= 10) return `(${digits.slice(0, 2)}) ${digits.slice(2, 6)}-${digits.slice(6)}`;
+  return `(${digits.slice(0, 2)}) ${digits.slice(2, 7)}-${digits.slice(7)}`;
+}
+
+export function generateDatesList(): { dateStr: string; dayOfWeek: string; dayNum: string; label: string; isToday: boolean }[] {
+  const days = ['DOM', 'SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SÁB'];
+  const months = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
+  
+  const result = [];
+  const baseDate = new Date(); // Current date
+
+  for (let i = 0; i < 14; i++) {
+    const d = new Date(baseDate);
+    d.setDate(baseDate.getDate() + i);
+    
+    // Barbearia IMPERADOR funciona de Terça a Domingo (fechado às Segundas)
+    const dayOfWeekIdx = d.getDay();
+    if (dayOfWeekIdx === 1) continue;
+
+    const year = d.getFullYear();
+    const month = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    const dateStr = `${year}-${month}-${day}`;
+    
+    const dayOfWeek = days[dayOfWeekIdx];
+    const dayNum = String(d.getDate()).padStart(2, '0');
+    const monthName = months[d.getMonth()];
+    
+    let label = `${dayOfWeek}, ${dayNum} ${monthName}`;
+    if (i === 0) label = `Hoje, ${dayNum} ${monthName}`;
+    else if (i === 1) label = `Amanhã, ${dayNum} ${monthName}`;
+
+    result.push({
+      dateStr,
+      dayOfWeek,
+      dayNum,
+      label,
+      isToday: i === 0
+    });
+  }
+
+  return result;
+}
+
+export const DEFAULT_BASE_TIME_SLOTS = [
+  '09:00',
+  '09:30',
+  '10:00',
+  '10:30',
+  '11:00',
+  '11:30',
+  '12:00',
+  '12:30',
+  '13:00',
+  '13:30',
+  '14:00',
+  '14:30',
+  '15:00',
+  '15:30',
+  '16:00',
+  '16:30',
+  '17:00',
+  '17:30',
+  '18:00',
+  '18:30',
+  '19:00',
+  '19:30',
+  '20:00',
+  '20:30'
+];
+
+export function computeSlotAvailability(
+  baseSlots: string[],
+  date: string,
+  barberId: string,
+  appointments: Appointment[],
+  blockedSlots: BlockedSlot[]
+): SlotAvailability[] {
+  return baseSlots.map((time) => {
+    // 1. Check if booked or currently in progress by a client
+    const bookedAppt = appointments.find(
+      (a) =>
+        (a.status === 'confirmed' || a.status === 'in_progress') &&
+        a.date === date &&
+        a.time === time &&
+        (barberId === 'any-master' || barberId === 'all' || a.barberId === 'any-master' || a.barberId === barberId)
+    );
+
+    if (bookedAppt) {
+      return {
+        time,
+        status: bookedAppt.status === 'in_progress' ? 'in_progress' : 'booked',
+        bookedBy: bookedAppt.clientName,
+        serviceName: bookedAppt.serviceName,
+        appointmentId: bookedAppt.id
+      };
+    }
+
+    // 2. Check if blocked by owner / barber (not working / pausa / folga)
+    const blocked = blockedSlots.find(
+      (b) =>
+        b.date === date &&
+        b.time === time &&
+        (b.barberId === 'all' || b.barberId === barberId)
+    );
+
+    if (blocked) {
+      return {
+        time,
+        status: 'blocked',
+        blockReason: blocked.reason || 'Não Trabalhando / Pausa'
+      };
+    }
+
+    return {
+      time,
+      status: 'available'
+    };
+  });
+}
+
+export function countClientsAhead(
+  appointments: Appointment[],
+  date: string,
+  targetTime: string,
+  barberId?: string
+): { totalAhead: number; inProgressCount: number; confirmedAheadCount: number } {
+  const activeOnDate = appointments.filter((a) => {
+    const isActive = a.status === 'confirmed' || a.status === 'in_progress';
+    const matchesDate = a.date === date;
+    const matchesBarber =
+      !barberId ||
+      barberId === 'all' ||
+      barberId === 'any-master' ||
+      a.barberId === 'any-master' ||
+      a.barberId === barberId;
+    return isActive && matchesDate && matchesBarber;
+  });
+
+  const inProgressList = activeOnDate.filter((a) => a.status === 'in_progress');
+  const confirmedBeforeTarget = activeOnDate.filter(
+    (a) => a.status === 'confirmed' && a.time < targetTime
+  );
+
+  // Deduplicate by id in case in_progress is also before targetTime
+  const aheadMap = new Map<string, Appointment>();
+  inProgressList.forEach((a) => aheadMap.set(a.id, a));
+  confirmedBeforeTarget.forEach((a) => aheadMap.set(a.id, a));
+
+  return {
+    totalAhead: aheadMap.size,
+    inProgressCount: inProgressList.length,
+    confirmedAheadCount: confirmedBeforeTarget.length
+  };
+}
+
+/**
+ * Real acoustic chime sound generated via Web Audio API.
+ * Triggered automatically when a client confirms an appointment or receives a call.
+ */
+export function playNotificationChime(): void {
+  try {
+    const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
+    if (!AudioContextClass) return;
+    const ctx = new AudioContextClass();
+    if (ctx.state === 'suspended') {
+      ctx.resume();
+    }
+
+    // Tone 1: E5 (659.25Hz)
+    const osc1 = ctx.createOscillator();
+    const gain1 = ctx.createGain();
+    osc1.type = 'sine';
+    osc1.frequency.setValueAtTime(659.25, ctx.currentTime);
+    gain1.gain.setValueAtTime(0.22, ctx.currentTime);
+    gain1.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.4);
+    osc1.connect(gain1);
+    gain1.connect(ctx.destination);
+    osc1.start(ctx.currentTime);
+    osc1.stop(ctx.currentTime + 0.4);
+
+    // Tone 2: B5 (987.77Hz)
+    const osc2 = ctx.createOscillator();
+    const gain2 = ctx.createGain();
+    osc2.type = 'triangle';
+    osc2.frequency.setValueAtTime(987.77, ctx.currentTime + 0.12);
+    gain2.gain.setValueAtTime(0.25, ctx.currentTime + 0.12);
+    gain2.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.65);
+    osc2.connect(gain2);
+    gain2.connect(ctx.destination);
+    osc2.start(ctx.currentTime + 0.12);
+    osc2.stop(ctx.currentTime + 0.65);
+
+    // Tone 3: E6 harmonic bell (1318.5Hz)
+    const osc3 = ctx.createOscillator();
+    const gain3 = ctx.createGain();
+    osc3.type = 'sine';
+    osc3.frequency.setValueAtTime(1318.5, ctx.currentTime + 0.25);
+    gain3.gain.setValueAtTime(0.2, ctx.currentTime + 0.25);
+    gain3.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.85);
+    osc3.connect(gain3);
+    gain3.connect(ctx.destination);
+    osc3.start(ctx.currentTime + 0.25);
+    osc3.stop(ctx.currentTime + 0.85);
+  } catch (err) {
+    console.warn('Audio chime notice:', err);
+  }
+}
+
+/**
+ * Creates a direct WhatsApp notification dispatch link targeted at the professional's registered number.
+ */
+export function formatBarberWhatsAppMessage(appointment: {
+  id: string;
+  clientName: string;
+  clientPhone: string;
+  serviceName: string;
+  dateFormatted: string;
+  time: string;
+  price: number;
+  barberName?: string;
+}): string {
+  return (
+    `🚨 *NOVO AGENDAMENTO CONFIRMADO - BARBEARIA IMPERADOR* 👑\n\n` +
+    `💈 *Barbeiro Responsável*: ${appointment.barberName || 'NEM BARBEIRO'}\n` +
+    `👤 *Cliente*: ${appointment.clientName}\n` +
+    `📱 *WhatsApp do Cliente*: ${appointment.clientPhone}\n` +
+    `✂️ *Serviço Escolhido*: ${appointment.serviceName}\n` +
+    `📅 *Data Agendada*: ${appointment.dateFormatted}\n` +
+    `⏰ *Horário*: ${appointment.time}\n` +
+    `💰 *Valor*: ${formatCurrencyBRL(appointment.price)}\n` +
+    `🔖 *Código do Atendimento*: #${appointment.id}\n\n` +
+    `_Notificação instantânea · Barbearia IMPERADOR (@imperador.corte11)._`
+  );
+}
+
+export function formatBarberWhatsAppUrl(
+  barberPhone?: string,
+  appointment?: {
+    id: string;
+    clientName: string;
+    clientPhone: string;
+    serviceName: string;
+    dateFormatted: string;
+    time: string;
+    price: number;
+    barberName?: string;
+  }
+): string {
+  const cleanPhone = (barberPhone || '(21) 97425-6339').replace(/\D/g, '');
+  const fullPhone = cleanPhone.length <= 11 ? `55${cleanPhone}` : cleanPhone;
+
+  if (!appointment) {
+    return `https://wa.me/${fullPhone}`;
+  }
+
+  const msg = formatBarberWhatsAppMessage(appointment);
+  return `https://wa.me/${fullPhone}?text=${encodeURIComponent(msg)}`;
+}
+
