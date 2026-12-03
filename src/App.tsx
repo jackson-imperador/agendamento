@@ -234,6 +234,11 @@ export default function App() {
   };
 
   const handleOpenAdminWithTab = (tab: string = 'agendamentos') => {
+    const activeFbUser = auth.currentUser;
+    if (!activeFbUser || !activeFbUser.emailVerified || !isBootstrappedAdminEmail(activeFbUser.email)) {
+      handleOpenAuthModal('admin-login');
+      return;
+    }
     setAdminInitialTab(tab);
     setUserRole('admin');
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -601,6 +606,9 @@ export default function App() {
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (fbUser) => {
       setFirebaseUser(fbUser);
+      if (!fbUser || !fbUser.emailVerified || !isBootstrappedAdminEmail(fbUser.email)) {
+        setUserRole((prev) => (prev === 'admin' ? 'client' : prev));
+      }
     });
     return unsub;
   }, []);
@@ -1355,9 +1363,14 @@ export default function App() {
   };
 
   // =========================================================================
-  // ROLE 1: DEDICATED ADMIN PORTAL (ZERO BLACK SCREEN MODAL, COMPLETE ACCESS)
+  // ROLE 1: DEDICATED ADMIN PORTAL (VERIFIED OWNER FIREBASE AUTH ONLY)
   // =========================================================================
-  if (userRole === 'admin') {
+  if (
+    userRole === 'admin' &&
+    firebaseUser &&
+    firebaseUser.emailVerified &&
+    isBootstrappedAdminEmail(firebaseUser.email)
+  ) {
     return (
       <>
         <AdminPortalScreen
@@ -2192,6 +2205,11 @@ export default function App() {
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
         onAdminLogin={() => {
+          const currentFb = auth.currentUser;
+          if (!currentFb || !currentFb.emailVerified || !isBootstrappedAdminEmail(currentFb.email)) {
+            return;
+          }
+          setFirebaseUser(currentFb);
           setUserRole('admin');
           setIsAuthModalOpen(false);
           setAuthContextHint(null);

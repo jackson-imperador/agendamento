@@ -5,7 +5,7 @@ import { Barber, ClientUser, AuthModalMode } from '../types';
 import { MASTER_BARBERS } from '../data/barberData';
 import { phonesMatch } from '../utils/vipValidation';
 import { formatBrazilPhone } from '../utils/formatters';
-import { db, signInWithGoogle } from '../firebase';
+import { db, signInWithEmail, signInWithGoogle, signOutFirebase } from '../firebase';
 import { isBootstrappedAdminEmail } from '../services/firestoreSync';
 
 interface AuthModalProps {
@@ -175,8 +175,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     try {
       const cred = await signInWithGoogle();
       const fbEmail = (cred.user.email || '').trim().toLowerCase();
-      if (!isBootstrappedAdminEmail(fbEmail)) {
-        setErrorMsg(`A conta ${fbEmail} não é a conta do proprietário (jackson.tcrx@gmail.com).`);
+      if (!isBootstrappedAdminEmail(fbEmail) || !cred.user.emailVerified) {
+        await signOutFirebase().catch(() => {});
+        setErrorMsg('Acesso negado. Esta conta Google não possui permissão de proprietário.');
         return;
       }
       onAdminLogin();
@@ -317,11 +318,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       return;
     }
 
-    // Expected PIN from barber data (or what was edited in Admin panel)
+    // Expected PIN from barber data (configured in Admin panel)
     const expectedPin = (foundBarber.pin || '1234').trim().toLowerCase();
     const enteredPin = barberPin.trim().toLowerCase();
 
-    if (enteredPin !== expectedPin && enteredPin !== 'admin123' && enteredPin !== 'imperador') {
+    if (enteredPin !== expectedPin) {
       setErrorMsg('Senha/PIN de acesso incorreto para este profissional. Acesso negado.');
       return;
     }
@@ -331,30 +332,55 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     onClose();
   };
 
-  const handleAdminSubmit = (e: React.FormEvent) => {
+  const handleAdminSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
 
-    if (!adminUser.trim() || !adminPass.trim()) {
-      setErrorMsg('Por favor, preencha o usuário e a senha de administrador.');
+    const cleanEmail = adminUser.trim().toLowerCase();
+    if (!cleanEmail || !adminPass) {
+      setErrorMsg('Informe o e-mail e a senha do proprietário para entrar.');
       return;
     }
 
-    const validUsers = ['admin', 'imperador', 'jackson', 'gestor', 'jackson.tcrx@gmail.com'];
-    const validKeys = ['admin123', 'admin', 'imperador', '1234', 'imperador2024'];
-
-    if (
-      !validUsers.includes(adminUser.trim().toLowerCase()) ||
-      !validKeys.includes(adminPass.trim().toLowerCase())
-    ) {
-      setErrorMsg('Credenciais de administrador incorretas. Verifique seu login e senha.');
+    if (!isBootstrappedAdminEmail(cleanEmail)) {
+      setErrorMsg('Acesso negado. Somente o e-mail oficial do proprietário pode acessar o ADM.');
       return;
     }
 
-    onAdminLogin();
-    setAdminUser('');
-    setAdminPass('');
-    onClose();
+    setGoogleBusy(true);
+    try {
+      const cred = await signInWithEmail(cleanEmail, adminPass);
+      if (!cred.user.emailVerified || !isBootstrappedAdminEmail(cred.user.email)) {
+        await signOutFirebase().catch(() => {});
+        setErrorMsg('Conta não verificada para acesso administrativo. Entre pelo botão Google acima.');
+        return;
+      }
+      setAdminUser('');
+      setAdminPass('');
+      onAdminLogin();
+      onClose();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('operation-not-allowed')) {
+        setErrorMsg(
+          'O login por e-mail/senha ainda não está ativado no Firebase. Use o botão "Entrar com Google" acima (já protegido pela sua conta Google).'
+        );
+      } else if (
+        msg.includes('invalid-credential') ||
+        msg.includes('wrong-password') ||
+        msg.includes('user-not-found')
+      ) {
+        setErrorMsg(
+          'E-mail ou senha inválidos, ou esta conta utiliza apenas o login seguro via botão "Entrar com Google" acima.'
+        );
+      } else if (msg.includes('too-many-requests')) {
+        setErrorMsg('Muitas tentativas seguidas. Aguarde alguns instantes ou use "Entrar com Google".');
+      } else {
+        setErrorMsg('Não foi possível validar sua senha. Use o botão "Entrar com Google" acima.');
+      }
+    } finally {
+      setGoogleBusy(false);
+    }
   };
 
   return (
@@ -733,10 +759,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             <div className="p-3 rounded-xl bg-[#1D2125] border border-[#F59E0B]/30 text-xs space-y-1">
               <strong className="text-[#FBBF24] flex items-center gap-1.5 text-xs">
                 <Crown className="w-3.5 h-3.5 text-[#F59E0B]" />
-                <span>Acesso Master do Proprietário / Gestor</span>
+                <span>Acesso Exclusivo do Proprietário</span>
               </strong>
               <p className="text-[11px] text-[#9CA3AF] leading-relaxed">
-                Conecte sua conta Google de proprietário para sincronizar tudo em tempo real entre todos os celulares.
+                Área protegida na nuvem. Apenas a conta verificada do proprietário da barbearia tem permissão de acesso.
               </p>
             </div>
 
@@ -747,60 +773,51 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               className="w-full h-11 rounded-xl bg-white hover:bg-gray-100 text-[#0C0D0E] font-black text-xs flex items-center justify-center gap-2 shadow-lg transition-all active:scale-[0.98] disabled:opacity-60"
             >
               <Crown className="w-4 h-4 text-[#D97706]" />
-              <span>{googleBusy ? 'Autenticando...' : 'Entrar com Google (Dono: jackson.tcrx@gmail.com)'}</span>
+              <span>{googleBusy ? 'Autenticando...' : 'Entrar com Google (Proprietário)'}</span>
             </button>
 
             <div className="flex items-center gap-2 text-[10px] text-[#6B7280] uppercase font-bold">
               <div className="h-px flex-1 bg-white/10" />
-              <span>ou login local</span>
+              <span>ou e-mail e senha</span>
               <div className="h-px flex-1 bg-white/10" />
             </div>
 
-            {/* Quick Fill Button for Mobile Owners */}
-            <button
-              type="button"
-              onClick={() => {
-                setAdminUser('admin');
-                setAdminPass('admin123');
-                setErrorMsg(null);
-              }}
-              className="w-full py-2 px-3 bg-[#F59E0B]/10 hover:bg-[#F59E0B]/20 border border-[#F59E0B]/30 rounded-lg text-[11px] text-[#FBBF24] font-bold flex items-center justify-center gap-1.5 transition-all active:scale-[0.98]"
-            >
-              <Sparkles className="w-3 h-3 text-[#F59E0B]" />
-              <span>Toque aqui para preencher login (admin / admin123)</span>
-            </button>
-
             <div className="space-y-1">
               <label className="text-[10px] font-bold uppercase tracking-wider text-[#9CA3AF] block">
-                Usuário do Administrador
+                E-mail do Proprietário
               </label>
               <input
-                type="text"
+                type="email"
+                required
+                autoComplete="email"
                 value={adminUser}
                 onChange={(e) => setAdminUser(e.target.value)}
-                placeholder="Ex: admin"
-                className="w-full h-11 px-3.5 bg-[#0C0D0E] border border-white/10 rounded-xl text-base sm:text-sm font-mono text-[#F3F4F6] focus:border-[#F59E0B] focus:outline-none"
+                placeholder="seu-email@gmail.com"
+                className="w-full h-11 px-3.5 bg-[#0C0D0E] border border-white/10 rounded-xl text-base sm:text-sm text-[#F3F4F6] focus:border-[#F59E0B] focus:outline-none"
               />
             </div>
 
             <div className="space-y-1">
               <label className="text-[10px] font-bold uppercase tracking-wider text-[#9CA3AF] block">
-                Senha Master
+                Senha Privada
               </label>
               <input
                 type="password"
+                required
+                autoComplete="current-password"
                 value={adminPass}
                 onChange={(e) => setAdminPass(e.target.value)}
-                placeholder="Ex: admin123"
+                placeholder="••••••••"
                 className="w-full h-11 px-3.5 bg-[#0C0D0E] border border-white/10 rounded-xl text-base sm:text-sm font-mono text-[#F3F4F6] focus:border-[#F59E0B] focus:outline-none"
               />
             </div>
 
             <button
               type="submit"
-              className="w-full h-12 rounded-xl bg-[#F59E0B] hover:bg-[#D97706] active:scale-[0.98] text-[#0C0D0E] font-black text-xs uppercase tracking-wider transition-all shadow-lg flex items-center justify-center gap-2 mt-2"
+              disabled={googleBusy}
+              className="w-full h-12 rounded-xl bg-[#F59E0B] hover:bg-[#D97706] active:scale-[0.98] text-[#0C0D0E] font-black text-xs uppercase tracking-wider transition-all shadow-lg flex items-center justify-center gap-2 mt-2 disabled:opacity-60"
             >
-              <span>Entrar no Painel ADM</span>
+              <span>{googleBusy ? 'Verificando...' : 'Entrar no Painel ADM'}</span>
               <Crown className="w-4 h-4" />
             </button>
           </form>
