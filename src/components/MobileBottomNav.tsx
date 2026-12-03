@@ -24,10 +24,10 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   return (
     <nav
       aria-label="Navegação Rápida Mobile"
-      className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#0C0D0E]/95 backdrop-blur-xl border-t border-white/[0.08] px-1 py-1.5 shadow-[0_-10px_25px_rgba(0,0,0,0.7)]"
+      className="md:hidden fixed bottom-0 left-0 right-0 w-full max-w-full overflow-hidden z-40 bg-[#0C0D0E]/95 backdrop-blur-xl border-t border-white/[0.08] px-1 py-1.5 shadow-[0_-10px_25px_rgba(0,0,0,0.7)]"
       style={{ paddingBottom: 'max(0.375rem, env(safe-area-inset-bottom))' }}
     >
-      <div className="flex items-center justify-around gap-0.5 overflow-x-auto scrollbar-none">
+      <div className="grid grid-cols-8 w-full items-center gap-0.5">
         {navItems.map((item) => {
           const Icon = item.icon;
           const isActive = currentTab === item.id;
@@ -36,25 +36,25 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
               key={item.id}
               onClick={() => {
                 onSelectTab(item.id);
-                window.scrollTo({ top: 0, behavior: 'smooth' });
+                window.scrollTo({ top: 0, behavior: 'auto' });
               }}
-              className={`flex-1 min-w-[50px] py-1 px-1 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-all select-none active:scale-95 ${
+              className={`min-w-0 w-full py-1 px-0.5 rounded-lg flex flex-col items-center justify-center gap-0.5 transition-all select-none active:scale-95 ${
                 isActive
                   ? 'text-[#F59E0B]'
                   : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
               }`}
             >
               <div
-                className={`w-8 h-8 rounded-lg flex items-center justify-center transition-all ${
+                className={`w-7 h-7 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center transition-all ${
                   isActive
                     ? 'bg-[#F59E0B]/15 border border-[#F59E0B]/40 shadow-[0_0_12px_rgba(245,158,11,0.25)] text-[#F59E0B]'
                     : 'text-[#9CA3AF]'
                 }`}
               >
-                <Icon className={`w-4 h-4 ${isActive ? 'stroke-[2.5]' : 'stroke-[1.8]'}`} />
+                <Icon className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${isActive ? 'stroke-[2.5]' : 'stroke-[1.8]'}`} />
               </div>
               <span
-                className={`text-[10px] tracking-tight leading-none truncate max-w-[56px] ${
+                className={`text-[9px] sm:text-[10px] tracking-tight leading-none truncate w-full text-center ${
                   isActive ? 'font-black text-[#F59E0B]' : 'font-medium'
                 }`}
               >

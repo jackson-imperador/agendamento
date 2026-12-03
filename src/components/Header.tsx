@@ -46,17 +46,17 @@ export const Header: React.FC<HeaderProps> = ({
   const restWords = words.slice(1).join(' ') || 'IMPERADOR';
 
   return (
-    <header className="sticky top-0 z-50 bg-[#0C0D0E]/95 backdrop-blur-md border-b border-white/[0.08] transition-colors shadow-lg">
-      <div className="max-w-7xl mx-auto px-3 sm:px-6 py-2.5 sm:py-3 flex items-center justify-between gap-2 sm:gap-4">
+    <header className="sticky top-0 z-50 w-full max-w-full overflow-x-clip bg-[#0C0D0E]/95 backdrop-blur-md border-b border-white/[0.08] transition-colors shadow-lg">
+      <div className="max-w-7xl mx-auto px-2.5 sm:px-6 py-2 sm:py-3 flex items-center justify-between gap-1.5 sm:gap-4 min-w-0">
         {/* Zone 1: Brand wordmark */}
-        <div 
+        <div
           onClick={() => onSelectTab('booking')}
-          className="cursor-pointer flex items-center gap-2 whitespace-nowrap shrink-0 group select-none"
+          className="cursor-pointer flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 lg:flex-initial group select-none overflow-hidden"
         >
-          <div className="w-8 h-8 rounded-lg bg-[#151719] border border-[#F59E0B]/40 flex items-center justify-center text-[#F59E0B] shadow-[0_0_14px_rgba(245,158,11,0.2)] group-hover:border-[#F59E0B] transition-all">
-            <Crown className="w-4 h-4" />
+          <div className="w-7 h-7 sm:w-8 sm:h-8 shrink-0 rounded-lg bg-[#151719] border border-[#F59E0B]/40 flex items-center justify-center text-[#F59E0B] shadow-[0_0_14px_rgba(245,158,11,0.2)] group-hover:border-[#F59E0B] transition-all">
+            <Crown className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
           </div>
-          <span className="text-sm sm:text-base md:text-lg font-black tracking-tight text-[#F3F4F6] uppercase">
+          <span className="text-[12px] sm:text-base md:text-lg font-black tracking-tight text-[#F3F4F6] uppercase truncate">
             {firstWord} <span className="text-[#F59E0B] font-serif font-light">{restWords}</span>
           </span>
         </div>
@@ -86,11 +86,11 @@ export const Header: React.FC<HeaderProps> = ({
         </nav>
 
         {/* Zone 3: Action Buttons (Barbeiro, Login, ADM) */}
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-2 shrink-0">
           {currentUser ? (
             /* CLIENT VIEW */
             <div
-              className={`flex items-center gap-1.5 sm:gap-2 bg-[#151719] rounded-lg px-2 sm:px-2.5 py-1 text-xs border transition-colors ${
+              className={`flex items-center gap-1 sm:gap-2 bg-[#151719] rounded-lg px-1.5 sm:px-2.5 py-1 text-xs border transition-colors ${
                 currentTab === 'profile'
                   ? 'border-[#F59E0B] ring-1 ring-[#F59E0B]/30'
                   : 'border-[#F59E0B]/30 hover:border-[#F59E0B]/60'
@@ -128,12 +128,12 @@ export const Header: React.FC<HeaderProps> = ({
               <button
                 onClick={() => (onOpenAuthModal ? onOpenAuthModal('barber-login') : onOpenBarberPortal && onOpenBarberPortal())}
                 title="Portal do Barbeiro"
-                className="relative flex items-center justify-center gap-1.5 h-8 sm:h-9 px-2 sm:px-2.5 text-xs font-bold text-[#A7F3D0] bg-[#142318] hover:bg-[#1a3222] border border-[#25D366]/40 rounded-lg transition-all shadow-sm shrink-0 active:scale-95"
+                className="relative flex items-center justify-center gap-1 h-7 sm:h-9 px-1.5 sm:px-2.5 text-xs font-bold text-[#A7F3D0] bg-[#142318] hover:bg-[#1a3222] border border-[#25D366]/40 rounded-lg transition-all shadow-sm shrink-0 active:scale-95"
               >
                 <Scissors className="w-3.5 h-3.5 text-[#25D366]" />
                 <span className="hidden sm:inline">Barbeiro</span>
                 {unreadNotificationsCount > 0 && (
-                  <span className="flex items-center justify-center min-w-[16px] h-[16px] px-1 bg-[#EF4444] text-white text-[9px] font-black rounded-full animate-pulse shadow-md">
+                  <span className="flex items-center justify-center min-w-[14px] h-[14px] px-1 bg-[#EF4444] text-white text-[9px] font-black rounded-full animate-pulse shadow-md">
                     {unreadNotificationsCount}
                   </span>
                 )}
@@ -142,20 +142,21 @@ export const Header: React.FC<HeaderProps> = ({
               {/* Client Login CTA */}
               <button
                 onClick={() => onOpenAuthModal && onOpenAuthModal('client-login')}
-                className="flex items-center justify-center gap-1.5 h-8 sm:h-9 px-2 sm:px-2.5 text-xs font-semibold text-[#F3F4F6] bg-[#151719] hover:bg-[#1D2125] border border-white/[0.12] rounded-lg transition-colors shrink-0 active:scale-95"
+                title="Entrar / Cadastrar"
+                className="flex items-center justify-center gap-1 h-7 sm:h-9 px-1.5 sm:px-2.5 text-xs font-semibold text-[#F3F4F6] bg-[#151719] hover:bg-[#1D2125] border border-white/[0.12] rounded-lg transition-colors shrink-0 active:scale-95"
               >
                 <User className="w-3.5 h-3.5 text-[#F59E0B]" />
                 <span className="hidden sm:inline">Entrar</span>
               </button>
 
-              {/* Owner ADM Button (Protected by password) */}
+              {/* Owner ADM Button (Protected by Firebase Owner Auth) */}
               <button
                 onClick={() => (onOpenAuthModal ? onOpenAuthModal('admin-login') : onOpenAdmin())}
                 title="Acesso Administrativo"
-                className="flex items-center justify-center gap-1.5 h-8 sm:h-9 px-2 sm:px-2.5 text-xs font-bold text-[#F59E0B] bg-[#F59E0B]/10 hover:bg-[#F59E0B] hover:text-[#0C0D0E] border border-[#F59E0B]/40 rounded-lg transition-all shadow-sm shrink-0 active:scale-95"
+                className="flex items-center justify-center gap-1 h-7 sm:h-9 px-1.5 sm:px-2.5 text-xs font-bold text-[#F59E0B] bg-[#F59E0B]/10 hover:bg-[#F59E0B] hover:text-[#0C0D0E] border border-[#F59E0B]/40 rounded-lg transition-all shadow-sm shrink-0 active:scale-95"
               >
-                <Crown className="w-3.5 h-3.5" />
-                <span className="text-[11px] font-black">ADM</span>
+                <Crown className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+                <span className="text-[10px] sm:text-[11px] font-black">ADM</span>
               </button>
             </>
           )}
@@ -167,7 +168,7 @@ export const Header: React.FC<HeaderProps> = ({
               type="button"
               onClick={onOpenSharePhones}
               title="Abrir em outros celulares (QR Code e Link)"
-              className="flex items-center justify-center gap-1 h-8 sm:h-9 px-2 text-xs font-bold text-[#F3F4F6] bg-[#151719] hover:bg-[#1D2125] border border-white/[0.12] rounded-lg transition-colors shrink-0 active:scale-95"
+              className="flex items-center justify-center gap-1 h-7 sm:h-9 px-1.5 sm:px-2 text-xs font-bold text-[#F3F4F6] bg-[#151719] hover:bg-[#1D2125] border border-white/[0.12] rounded-lg transition-colors shrink-0 active:scale-95"
             >
               <QrCode className="w-3.5 h-3.5 text-[#F59E0B]" />
               <span className="hidden xl:inline">Celulares</span>
@@ -185,7 +186,7 @@ export const Header: React.FC<HeaderProps> = ({
       </div>
 
       {/* Mobile Horizontal Quick Navigation Strip (Screens < lg) */}
-      <div className="lg:hidden border-t border-white/[0.06] px-3 py-1.5 overflow-x-auto scrollbar-none flex items-center gap-1.5">
+      <div className="lg:hidden w-full max-w-full border-t border-white/[0.06] px-2.5 py-1.5 overflow-x-auto scrollbar-none flex items-center gap-1.5">
         {[
           { id: 'booking', label: 'Início & Reserva' },
           { id: 'services', label: 'Serviços' },
@@ -201,7 +202,7 @@ export const Header: React.FC<HeaderProps> = ({
               key={item.id}
               onClick={() => {
                 onSelectTab(item.id);
-                window.scrollTo({ top: 0, behavior: 'smooth' });
+                window.scrollTo({ top: 0, behavior: 'auto' });
               }}
               className={`px-3 py-1 rounded-full text-xs font-bold whitespace-nowrap transition-all shrink-0 active:scale-95 ${
                 isActive

@@ -220,6 +220,12 @@ export default function App() {
   const [isAuthModalOpen, setIsAuthModalOpen] = useState<boolean>(false);
   const [authModalMode, setAuthModalMode] = useState<AuthModalMode>('client-login');
   const [authContextHint, setAuthContextHint] = useState<'vip' | 'booking' | null>(null);
+  const pendingBookingIntentRef = useRef<{
+    serviceId?: string;
+    barberId?: string;
+    date?: string;
+    time?: string;
+  } | null>(null);
 
   // Floating live call toast whenever a booking is created
   const [liveCallToast, setLiveCallToast] = useState<BarberNotification | null>(null);
@@ -231,6 +237,15 @@ export default function App() {
     setAuthModalMode(mode);
     setAuthContextHint(contextHint);
     setIsAuthModalOpen(true);
+  };
+
+  const scrollToBookingInstant = () => {
+    requestAnimationFrame(() => {
+      const el = document.getElementById('booking-section');
+      if (el) {
+        el.scrollIntoView({ behavior: 'auto', block: 'start' });
+      }
+    });
   };
 
   const handleOpenAdminWithTab = (tab: string = 'agendamentos') => {
@@ -397,6 +412,7 @@ export default function App() {
   const [preselectedServiceId, setPreselectedServiceId] = useState<string | undefined>(undefined);
   const [preselectedDate, setPreselectedDate] = useState<string | undefined>(undefined);
   const [preselectedTime, setPreselectedTime] = useState<string | undefined>(undefined);
+  const [preselectNonce, setPreselectNonce] = useState<number>(0);
   const [activeRitualModal, setActiveRitualModal] = useState<Service | null>(null);
 
   // Persist edits to localStorage
@@ -968,38 +984,73 @@ export default function App() {
     }
   };
 
+  const handleRequireAuthForBooking = (intent?: {
+    serviceId?: string;
+    barberId?: string;
+    date?: string;
+    time?: string;
+  }) => {
+    pendingBookingIntentRef.current = intent || {};
+    handleOpenAuthModal('client-login', 'booking');
+  };
+
+  const handleStartBooking = () => {
+    if (!currentUser) {
+      handleRequireAuthForBooking({});
+      return;
+    }
+    setCurrentTab('booking');
+    scrollToBookingInstant();
+  };
+
   const handleSelectBarberForBooking = (barberId: string) => {
+    if (!currentUser) {
+      handleRequireAuthForBooking({ barberId });
+      return;
+    }
     setPreselectedBarberId(barberId);
     setPreselectedDate(undefined);
     setPreselectedTime(undefined);
+    setPreselectNonce((n) => n + 1);
     setCurrentTab('booking');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    scrollToBookingInstant();
   };
 
   const handleSelectServiceForBooking = (serviceId: string) => {
+    if (!currentUser) {
+      handleRequireAuthForBooking({ serviceId });
+      return;
+    }
     setPreselectedServiceId(serviceId);
     setPreselectedDate(undefined);
     setPreselectedTime(undefined);
+    setPreselectNonce((n) => n + 1);
     setCurrentTab('booking');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    scrollToBookingInstant();
   };
 
   const handleBookWithStyle = (styleTitle: string, barberName?: string) => {
-    if (barberName) {
-      const foundBarber = barbers.find((b) => barberName.includes(b.name.split(' ')[0]));
-      if (foundBarber) setPreselectedBarberId(foundBarber.id);
+    const foundBarber = barberName
+      ? barbers.find((b) => barberName.includes(b.name.split(' ')[0]))
+      : undefined;
+    const matchedSvc = styleTitle.toLowerCase().includes('barba')
+      ? services.find((s) => s.category === 'Barba')
+      : services.find((s) => s.category === 'Cortes');
+
+    if (!currentUser) {
+      handleRequireAuthForBooking({
+        serviceId: matchedSvc?.id,
+        barberId: foundBarber?.id,
+      });
+      return;
     }
-    if (styleTitle.toLowerCase().includes('barba')) {
-      const barbaSvc = services.find((s) => s.category === 'Barba');
-      if (barbaSvc) setPreselectedServiceId(barbaSvc.id);
-    } else {
-      const corteSvc = services.find((s) => s.category === 'Cortes');
-      if (corteSvc) setPreselectedServiceId(corteSvc.id);
-    }
+    if (foundBarber) setPreselectedBarberId(foundBarber.id);
+    if (matchedSvc) setPreselectedServiceId(matchedSvc.id);
     setPreselectedDate(undefined);
     setPreselectedTime(undefined);
+    setPreselectNonce((n) => n + 1);
     setCurrentTab('booking');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    scrollToBookingInstant();
   };
 
   const handleAddGalleryItem = (newItem: GalleryItem) => {
@@ -1067,20 +1118,33 @@ export default function App() {
   };
 
   const handleRebookAppointment = (pastAppt: Appointment) => {
+    if (!currentUser) {
+      handleRequireAuthForBooking({
+        serviceId: pastAppt.serviceId,
+        barberId: pastAppt.barberId,
+      });
+      return;
+    }
     setPreselectedServiceId(pastAppt.serviceId);
     setPreselectedBarberId(pastAppt.barberId);
     setPreselectedDate(undefined);
     setPreselectedTime(undefined);
+    setPreselectNonce((n) => n + 1);
     setCurrentTab('booking');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    scrollToBookingInstant();
   };
 
   const handleBookSlotFromSchedule = (barberId: string, date: string, time: string) => {
+    if (!currentUser) {
+      handleRequireAuthForBooking({ barberId, date, time });
+      return;
+    }
     setPreselectedBarberId(barberId);
     setPreselectedDate(date);
     setPreselectedTime(time);
+    setPreselectNonce((n) => n + 1);
     setCurrentTab('booking');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    scrollToBookingInstant();
   };
 
   const handleActivateVipSubscription = (sub: Omit<VipSubscriber, 'id' | 'startedAt'>): boolean => {
@@ -1482,20 +1546,17 @@ export default function App() {
   // ROLE 3: CLIENT VIEW (PUBLIC LUXURY BARBERSHOP & BOOKING SYSTEM)
   // =========================================================================
   return (
-    <div className="min-h-screen bg-[#0C0D0E] text-[#E3E2E3] flex flex-col font-sans selection:bg-[#F59E0B]/30 selection:text-[#FFC174] pb-20 md:pb-0">
+    <div className="min-h-screen w-full max-w-full overflow-x-clip bg-[#0C0D0E] text-[#E3E2E3] flex flex-col font-sans selection:bg-[#F59E0B]/30 selection:text-[#FFC174] pb-20 md:pb-0">
       {/* Top Bar Client Navigation with Direct ADM Entrance */}
       <Header
         currentTab={currentTab}
         onSelectTab={(tab) => {
           setCurrentTab(tab);
-          window.scrollTo({ top: 0, behavior: 'smooth' });
+          window.scrollTo({ top: 0, behavior: 'auto' });
         }}
         isMobileFrame={isMobileFrame}
         onToggleFrame={() => setIsMobileFrame(!isMobileFrame)}
-        onStartBooking={() => {
-          setCurrentTab('booking');
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-        }}
+        onStartBooking={handleStartBooking}
         onOpenAdmin={() => handleOpenAdminWithTab('agendamentos')}
         brandName={atelierConfig.name}
         currentUser={currentUser}
@@ -1615,8 +1676,12 @@ export default function App() {
                         preselectedServiceId={preselectedServiceId}
                         preselectedDate={preselectedDate}
                         preselectedTime={preselectedTime}
+                        preselectNonce={preselectNonce}
                         onBookingConfirmed={handleBookingConfirmed}
                         onOpenServiceDetails={(s) => setActiveRitualModal(s)}
+                        onRequireAuthForBooking={(serviceId) =>
+                          handleRequireAuthForBooking({ serviceId })
+                        }
                         services={services}
                         barbers={barbers}
                         appointments={appointments}
@@ -1626,7 +1691,7 @@ export default function App() {
                         registeredClients={registeredClients}
                         onQuickClientAuth={handleRegisterOrLoginClient}
                         onLogoutClient={handleLogoutClient}
-                        onOpenAuthModal={() => handleOpenAuthModal('client-register', 'booking')}
+                        onOpenAuthModal={() => handleRequireAuthForBooking({})}
                         pixConfig={pixConfig}
                         blockedClients={blockedClients}
                         vipSubscribers={vipSubscribers}
@@ -1719,7 +1784,7 @@ export default function App() {
           </div>
         ) : (
           /* Desktop / Full Responsive Layout */
-          <div className="w-full">
+          <div className="w-full max-w-full overflow-x-clip">
             {/* Atelier Hero Atmosphere Strip (shown when in booking tab) */}
             <AnimatePresence>
               {currentTab === 'booking' && (
@@ -1729,8 +1794,9 @@ export default function App() {
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: -6 }}
                   transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+                  className="w-full max-w-full overflow-hidden"
                 >
-                    <div className="relative border-b border-white/[0.08] bg-[#121314] overflow-hidden py-10 md:py-16 px-4 md:px-8 mb-8">
+                    <div className="relative w-full max-w-full border-b border-white/[0.08] bg-[#121314] overflow-hidden py-8 sm:py-10 md:py-16 px-4 md:px-8 mb-6 sm:mb-8">
                     {/* Dynamic Home Entrance Photo with Luxury Scrim */}
                     {atelierConfig.heroImageUrl && (
                       <div className="absolute inset-0 z-0 overflow-hidden bg-black">
@@ -1800,10 +1866,7 @@ export default function App() {
                         {/* Quick Action Navigation Strip */}
                         <div className="pt-1 flex flex-wrap items-center gap-2.5">
                           <button
-                            onClick={() => {
-                              const el = document.getElementById('booking-section');
-                              if (el) el.scrollIntoView({ behavior: 'smooth' });
-                            }}
+                            onClick={handleStartBooking}
                             className="px-4 py-2 bg-[#F59E0B] hover:bg-[#D97706] text-[#0C0D0E] font-bold text-xs uppercase tracking-wider rounded-lg shadow-[0_4px_16px_rgba(245,158,11,0.25)] transition-all flex items-center gap-1.5"
                           >
                             <Sparkles className="w-3.5 h-3.5" />
@@ -1908,7 +1971,7 @@ export default function App() {
             </AnimatePresence>
 
             {/* Screen Routing for Client */}
-            <div id="booking-section" className="max-w-6xl mx-auto px-4 md:px-8 py-6">
+            <div id="booking-section" className="max-w-6xl mx-auto px-3 sm:px-4 md:px-8 py-4 sm:py-6 scroll-mt-24">
               <AnimatePresence mode="wait">
                 <motion.div
                   key={`desktop-${currentTab}`}
@@ -1924,8 +1987,12 @@ export default function App() {
                       preselectedServiceId={preselectedServiceId}
                       preselectedDate={preselectedDate}
                       preselectedTime={preselectedTime}
+                      preselectNonce={preselectNonce}
                       onBookingConfirmed={handleBookingConfirmed}
                       onOpenServiceDetails={(s) => setActiveRitualModal(s)}
+                      onRequireAuthForBooking={(serviceId) =>
+                        handleRequireAuthForBooking({ serviceId })
+                      }
                       services={services}
                       barbers={barbers}
                       appointments={appointments}
@@ -1935,7 +2002,7 @@ export default function App() {
                       registeredClients={registeredClients}
                       onQuickClientAuth={handleRegisterOrLoginClient}
                       onLogoutClient={handleLogoutClient}
-                      onOpenAuthModal={() => handleOpenAuthModal('client-register', 'booking')}
+                      onOpenAuthModal={() => handleRequireAuthForBooking({})}
                       pixConfig={pixConfig}
                       blockedClients={blockedClients}
                       vipSubscribers={vipSubscribers}
@@ -2000,10 +2067,7 @@ export default function App() {
                       appointments={appointments}
                       onCancelAppointment={handleCancelAppointment}
                       onRebookAppointment={handleRebookAppointment}
-                      onNewBookingClick={() => {
-                        setCurrentTab('booking');
-                        window.scrollTo({ top: 0, behavior: 'smooth' });
-                      }}
+                      onNewBookingClick={handleStartBooking}
                       barbers={barbers}
                       blockedSlots={effectiveBlockedSlots}
                       baseTimeSlots={baseTimeSlots}
@@ -2094,7 +2158,7 @@ export default function App() {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 20, scale: 0.95 }}
             transition={{ duration: 0.25 }}
-            className="fixed bottom-6 right-4 sm:right-6 z-50 max-w-sm w-full bg-[#121f15] border border-[#25D366]/50 rounded-2xl p-4 shadow-[0_20px_50px_rgba(0,0,0,0.85)] backdrop-blur-md"
+            className="fixed bottom-20 md:bottom-6 left-3 right-3 sm:left-auto sm:right-6 z-50 sm:max-w-sm sm:w-full bg-[#121f15] border border-[#25D366]/50 rounded-2xl p-4 shadow-[0_20px_50px_rgba(0,0,0,0.85)] backdrop-blur-md"
           >
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-3">
@@ -2191,11 +2255,24 @@ export default function App() {
         onClose={() => {
           setIsAuthModalOpen(false);
           setAuthContextHint(null);
+          pendingBookingIntentRef.current = null;
         }}
         onClientLogin={(user) => {
           handleRegisterOrLoginClient(user);
           setIsAuthModalOpen(false);
           setAuthContextHint(null);
+
+          const intent = pendingBookingIntentRef.current;
+          pendingBookingIntentRef.current = null;
+          if (intent) {
+            if (intent.serviceId !== undefined) setPreselectedServiceId(intent.serviceId);
+            if (intent.barberId !== undefined) setPreselectedBarberId(intent.barberId);
+            if (intent.date !== undefined) setPreselectedDate(intent.date);
+            if (intent.time !== undefined) setPreselectedTime(intent.time);
+            setPreselectNonce((n) => n + 1);
+            setCurrentTab('booking');
+            scrollToBookingInstant();
+          }
         }}
         onBarberLogin={(barber) => {
           setLoggedBarber(barber);
@@ -2232,7 +2309,7 @@ export default function App() {
         currentTab={currentTab}
         onSelectTab={(tab) => {
           setCurrentTab(tab);
-          window.scrollTo({ top: 0, behavior: 'smooth' });
+          window.scrollTo({ top: 0, behavior: 'auto' });
         }}
       />
 

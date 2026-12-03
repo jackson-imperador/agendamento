@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { Scissors, Sparkles, Check, ChevronRight, Clock, Star, Calendar, ShieldCheck, UserCheck, Lock, AlertCircle, Ban, AlertTriangle, ShieldAlert, Users, Activity, UserPlus, Phone, ArrowRight, Eye, EyeOff } from 'lucide-react';
 import { Barber, Service, Appointment, BlockedSlot, SlotAvailability, ClientUser, BlockedClient, VipSubscriber, VipClubConfig } from '../types';
 import { SERVICES_CATALOG, MASTER_BARBERS, DEFAULT_VIP_PLANS, INITIAL_CLIENT_USER } from '../data/barberData';
@@ -16,8 +16,10 @@ interface BookingWizardProps {
   preselectedServiceId?: string;
   preselectedDate?: string;
   preselectedTime?: string;
+  preselectNonce?: number;
   onBookingConfirmed: (appointment: Appointment) => void;
   onOpenServiceDetails?: (service: Service) => void;
+  onRequireAuthForBooking?: (serviceId?: string) => void;
   services?: Service[];
   barbers?: Barber[];
   appointments?: Appointment[];
@@ -39,8 +41,10 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   preselectedServiceId,
   preselectedDate,
   preselectedTime,
+  preselectNonce = 0,
   onBookingConfirmed,
   onOpenServiceDetails,
+  onRequireAuthForBooking,
   services = SERVICES_CATALOG,
   barbers = MASTER_BARBERS,
   appointments = [],
@@ -56,6 +60,8 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   vipSubscribers = [],
   vipConfig
 }) => {
+  const wizardCardRef = useRef<HTMLDivElement | null>(null);
+
   const [paymentOption, setPaymentOption] = useState<'pix-sinal' | 'pix-total' | 'presencial'>(() => {
     if (pixConfig.bookingPaymentPolicy === 'require_payment') {
       return (pixConfig.depositPercentage || 100) >= 100 ? 'pix-total' : 'pix-sinal';
@@ -63,8 +69,9 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
     return 'presencial';
   });
   const [isPixPaid, setIsPixPaid] = useState<boolean>(false);
-  // Wizard state
+  // Wizard state (logged-out visitors always stay at Step 1 until authenticated)
   const [currentStep, setCurrentStep] = useState<number>(() => {
+    if (!currentUser) return 1;
     if (preselectedDate && preselectedTime) return 3;
     if (preselectedBarberId && preselectedServiceId) return 3;
     if (preselectedServiceId) return 2;
@@ -101,6 +108,24 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
 
   const [selectedTime, setSelectedTime] = useState<string>(preselectedTime || '14:00');
 
+  const goToStepFast = (nextStep: number) => {
+    setCurrentStep(nextStep);
+    requestAnimationFrame(() => {
+      if (wizardCardRef.current) {
+        const rect = wizardCardRef.current.getBoundingClientRect();
+        if (rect.top < 64 || rect.top > window.innerHeight * 0.45) {
+          wizardCardRef.current.scrollIntoView({ behavior: 'auto', block: 'start' });
+        }
+      }
+    });
+  };
+
+  useEffect(() => {
+    if (!currentUser && currentStep !== 1) {
+      setCurrentStep(1);
+    }
+  }, [currentUser, currentStep]);
+
   useEffect(() => {
     if (preselectedServiceId) {
       const found = services.find((s) => s.id === preselectedServiceId);
@@ -118,8 +143,20 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   useEffect(() => {
     if (preselectedDate) setSelectedDate(preselectedDate);
     if (preselectedTime) setSelectedTime(preselectedTime);
-    if (preselectedDate && preselectedTime) setCurrentStep(3);
   }, [preselectedDate, preselectedTime]);
+
+  useEffect(() => {
+    if (!currentUser || preselectNonce === 0) return;
+    if (preselectedDate && preselectedTime) {
+      goToStepFast(3);
+    } else if (preselectedServiceId && preselectedBarberId) {
+      goToStepFast(3);
+    } else if (preselectedServiceId) {
+      goToStepFast(2);
+    } else {
+      goToStepFast(1);
+    }
+  }, [preselectNonce, currentUser, preselectedServiceId, preselectedBarberId, preselectedDate, preselectedTime]);
 
   // If current selectedTime is already booked or blocked, auto-select first available slot
   useEffect(() => {
@@ -395,15 +432,27 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
     }
   }, [isPaymentRequiredForBooking, paymentOption, pixConfig.depositPercentage]);
 
+  const triggerBookingAuthGate = (serviceId?: string) => {
+    if (onRequireAuthForBooking) {
+      onRequireAuthForBooking(serviceId);
+    } else if (onOpenAuthModal) {
+      onOpenAuthModal();
+    }
+  };
+
   const handleNextStep = () => {
+    if (!currentUser) {
+      triggerBookingAuthGate(selectedService.id);
+      return;
+    }
     if (currentStep < 4) {
-      setCurrentStep((prev) => prev + 1);
+      goToStepFast(currentStep + 1);
     }
   };
 
   const handlePrevStep = () => {
     if (currentStep > 1) {
-      setCurrentStep((prev) => prev - 1);
+      goToStepFast(currentStep - 1);
     }
   };
 
@@ -575,18 +624,18 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   };
 
   return (
-    <div className="w-full max-w-4xl mx-auto space-y-6">
+    <div ref={wizardCardRef} className="w-full max-w-4xl mx-auto space-y-6 scroll-mt-24 min-w-0">
       {/* Step Indicator Header */}
-      <div className="bg-[#151719] border border-white/[0.07] rounded-xl p-4 md:p-6 shadow-xl relative overflow-hidden">
+      <div className="bg-[#151719] border border-white/[0.07] rounded-xl p-3 sm:p-4 md:p-6 shadow-xl relative overflow-hidden">
         <div className="absolute top-0 right-0 w-64 h-64 bg-[#F59E0B]/5 rounded-full blur-3xl pointer-events-none" />
 
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-white/[0.05] pb-4">
-          <div>
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 sm:gap-4 border-b border-white/[0.05] pb-4">
+          <div className="min-w-0">
             <span className="text-[11px] font-bold tracking-[0.08em] uppercase text-[#F59E0B] flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5" />
+              <Sparkles className="w-3.5 h-3.5 shrink-0" />
               Agendamento Exclusivo
             </span>
-            <h1 className="text-xl md:text-2xl font-extrabold tracking-tight text-[#F3F4F6] mt-0.5">
+            <h1 className="text-lg sm:text-xl md:text-2xl font-extrabold tracking-tight text-[#F3F4F6] mt-0.5">
               {currentStep === 1 && '1. Selecione o Serviço'}
               {currentStep === 2 && '2. Escolha o Barbeiro'}
               {currentStep === 3 && '3. Defina Data e Horário'}
@@ -595,7 +644,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
           </div>
 
           {/* Stepper Progress Bar */}
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto scrollbar-none">
             {[1, 2, 3, 4].map((step) => {
               const isActive = currentStep === step;
               const isPassed = currentStep > step;
@@ -603,10 +652,10 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                 <button
                   key={step}
                   onClick={() => {
-                    if (isPassed) setCurrentStep(step);
+                    if (isPassed) goToStepFast(step);
                   }}
                   disabled={!isPassed && !isActive}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-all ${
+                  className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md text-xs font-semibold transition-all shrink-0 ${
                     isActive
                       ? 'bg-[#F59E0B] text-[#0C0D0E] shadow-[0_0_12px_rgba(245,158,11,0.25)]'
                       : isPassed
@@ -636,18 +685,43 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
           {/* STEP 1: SERVICE SELECTION */}
           {currentStep === 1 && (
             <div className="space-y-4">
-              <p className="text-sm text-[#9CA3AF]">
-                Cada atendimento inclui consultoria visagista, toalhas higienizadas e drink de cortesia em nosso lounge privativo.
+              {!currentUser && (
+                <div className="p-3 rounded-xl bg-[#F59E0B]/10 border border-[#F59E0B]/35 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2 text-xs text-[#FDE68A]">
+                    <Lock className="w-4 h-4 text-[#F59E0B] shrink-0" />
+                    <span>
+                      <strong>Cadastro obrigatório:</strong> toque no serviço desejado para entrar ou se cadastrar rapidamente.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => triggerBookingAuthGate()}
+                    className="px-3 py-1.5 rounded-lg bg-[#F59E0B] hover:bg-[#D97706] text-[#0C0D0E] font-black text-[11px] uppercase tracking-wider shrink-0 self-start sm:self-auto transition-all active:scale-95"
+                  >
+                    Entrar / Cadastrar
+                  </button>
+                </div>
+              )}
+
+              <p className="text-xs sm:text-sm text-[#9CA3AF]">
+                Toque no serviço desejado para avançar imediatamente para a escolha do barbeiro.
               </p>
 
-              <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 gap-2.5 sm:gap-3.5 pt-2">
+              <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 gap-2.5 sm:gap-3.5 pt-1">
                 {services.map((svc) => {
                   const isSelected = selectedService.id === svc.id;
                   return (
                     <div
                       key={svc.id}
-                      onClick={() => setSelectedService(svc)}
-                      className={`relative rounded-xl cursor-pointer transition-all duration-200 border overflow-hidden flex flex-col justify-between ${
+                      onClick={() => {
+                        setSelectedService(svc);
+                        if (!currentUser) {
+                          triggerBookingAuthGate(svc.id);
+                          return;
+                        }
+                        goToStepFast(2);
+                      }}
+                      className={`relative rounded-xl cursor-pointer transition-all duration-150 border overflow-hidden flex flex-col justify-between active:scale-[0.98] ${
                         isSelected
                           ? 'bg-[#1D2125] border-[#F59E0B] shadow-[0_8px_24px_-4px_rgba(245,158,11,0.25)] ring-1 ring-[#F59E0B]'
                           : 'bg-[#121314] hover:bg-[#181a1c] border-white/[0.08]'
@@ -676,13 +750,13 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                         <div className="absolute inset-0 z-20 bg-gradient-to-t from-[#121314] via-transparent to-black/35 pointer-events-none" />
 
                         {svc.popular && (
-                          <span className="absolute top-1.5 left-1.5 text-[9px] font-bold tracking-wider uppercase bg-[#F59E0B] text-[#0C0D0E] px-1.5 py-0.5 rounded shadow-sm">
+                          <span className="absolute top-1.5 left-1.5 z-30 text-[9px] font-bold tracking-wider uppercase bg-[#F59E0B] text-[#0C0D0E] px-1.5 py-0.5 rounded shadow-sm">
                             Top
                           </span>
                         )}
 
                         {/* Selected Checkmark Badge */}
-                        <div className={`absolute top-1.5 right-1.5 w-5 h-5 sm:w-6 sm:h-6 rounded-full flex items-center justify-center border shadow-md transition-all ${
+                        <div className={`absolute top-1.5 right-1.5 z-30 w-5 h-5 sm:w-6 sm:h-6 rounded-full flex items-center justify-center border shadow-md transition-all ${
                           isSelected
                             ? 'bg-[#F59E0B] border-[#F59E0B] text-[#0C0D0E]'
                             : 'border-white/40 bg-black/60 text-transparent'
@@ -691,7 +765,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                         </div>
 
                         {/* Duration */}
-                        <span className="absolute bottom-1.5 right-1.5 text-[9px] sm:text-[10px] font-mono font-bold bg-black/80 backdrop-blur-md text-[#F59E0B] px-1.5 py-0.5 rounded border border-[#F59E0B]/30">
+                        <span className="absolute bottom-1.5 right-1.5 z-30 text-[9px] sm:text-[10px] font-mono font-bold bg-black/80 backdrop-blur-md text-[#F59E0B] px-1.5 py-0.5 rounded border border-[#F59E0B]/30">
                           {svc.durationMinutes} min
                         </span>
                       </div>
@@ -706,7 +780,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                           </p>
                         </div>
 
-                        <div className="pt-2 border-t border-white/[0.06] flex items-center justify-between">
+                        <div className="pt-2 border-t border-white/[0.06] flex items-center justify-between gap-1">
                           <span className="text-xs sm:text-sm font-black text-[#FBBF24] font-mono tabular-nums">
                             {formatCurrencyBRL(svc.price)}
                           </span>
@@ -718,7 +792,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                                 e.stopPropagation();
                                 onOpenServiceDetails(svc);
                               }}
-                              className="px-2 py-1 rounded text-[10px] sm:text-xs font-semibold text-[#9CA3AF] hover:text-[#F59E0B] hover:bg-[#F59E0B]/10 underline decoration-white/20 underline-offset-2 transition-colors cursor-pointer"
+                              className="px-1.5 sm:px-2 py-1 rounded text-[10px] sm:text-xs font-semibold text-[#9CA3AF] hover:text-[#F59E0B] hover:bg-[#F59E0B]/10 underline decoration-white/20 underline-offset-2 transition-colors cursor-pointer shrink-0"
                             >
                               Ver Foto
                             </button>
@@ -731,15 +805,15 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
               </div>
 
               {/* Bottom Step Action */}
-              <div className="pt-4 flex items-center justify-between border-t border-white/[0.05]">
+              <div className="pt-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-t border-white/[0.05]">
                 <div className="text-xs text-[#9CA3AF]">
                   Serviço selecionado: <strong className="text-[#F3F4F6]">{selectedService.name}</strong> ({formatCurrencyBRL(selectedService.price)})
                 </div>
                 <button
                   onClick={handleNextStep}
-                  className="h-[48px] px-6 rounded-md bg-[#F59E0B] text-[#0C0D0E] font-bold text-sm flex items-center gap-2 hover:bg-[#D97706] transition-all shadow-[0_4px_16px_rgba(245,158,11,0.2)] active:scale-[0.98]"
+                  className="h-[46px] px-5 rounded-md bg-[#F59E0B] text-[#0C0D0E] font-bold text-sm flex items-center justify-center gap-2 hover:bg-[#D97706] transition-all shadow-[0_4px_16px_rgba(245,158,11,0.2)] active:scale-[0.98]"
                 >
-                  <span>Continuar para Barbeiro</span>
+                  <span>{currentUser ? 'Continuar para Barbeiro' : 'Entrar e Agendar'}</span>
                   <ChevronRight className="w-4 h-4 stroke-[2.5]" />
                 </button>
               </div>
@@ -749,30 +823,41 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
           {/* STEP 2: BARBER SELECTION */}
           {currentStep === 2 && (
             <div className="space-y-4">
-              <div className="flex items-center justify-between">
-                <p className="text-sm text-[#9CA3AF]">
-                  Nossa equipe conta com barbeiros certificados e experientes.
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <p className="text-xs sm:text-sm text-[#9CA3AF]">
+                  Toque no profissional para ir direto à escolha do horário.
                 </p>
                 <button
                   type="button"
                   onClick={() => {
+                    if (!currentUser) {
+                      triggerBookingAuthGate(selectedService.id);
+                      return;
+                    }
                     setSelectedBarber(null);
-                    handleNextStep();
+                    goToStepFast(3);
                   }}
-                  className="text-xs text-[#F59E0B] hover:underline whitespace-nowrap"
+                  className="text-xs text-[#F59E0B] hover:underline whitespace-nowrap self-start sm:self-auto"
                 >
                   Qualquer Barbeiro Disponível ➔
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-4 pt-1">
                 {barbers.map((barber) => {
                   const isSelected = selectedBarber?.id === barber.id;
                   return (
                     <div
                       key={barber.id}
-                      onClick={() => setSelectedBarber(barber)}
-                      className={`relative p-4 rounded-lg cursor-pointer transition-all duration-200 border flex gap-4 ${
+                      onClick={() => {
+                        if (!currentUser) {
+                          triggerBookingAuthGate(selectedService.id);
+                          return;
+                        }
+                        setSelectedBarber(barber);
+                        goToStepFast(3);
+                      }}
+                      className={`relative p-3.5 sm:p-4 rounded-lg cursor-pointer transition-all duration-150 border flex gap-3 sm:gap-4 active:scale-[0.98] ${
                         isSelected
                           ? 'bg-[#1D2125] border-[#F59E0B] shadow-[0_8px_24px_-4px_rgba(0,0,0,0.6)] ring-1 ring-[#F59E0B]/30'
                           : 'bg-[#121314] hover:bg-[#181a1c] border-white/[0.07]'
@@ -817,11 +902,11 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                       {/* Barber Info */}
                       <div className="flex-1 min-w-0">
                         <div className="flex items-start justify-between gap-1">
-                          <div>
+                          <div className="min-w-0">
                             <h3 className="text-sm md:text-base font-bold text-[#F3F4F6] truncate">
                               {barber.name}
                             </h3>
-                            <span className="text-xs text-[#F59E0B] font-medium block">
+                            <span className="text-xs text-[#F59E0B] font-medium block truncate">
                               {barber.nickname}
                             </span>
                           </div>
@@ -850,8 +935,8 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                         </div>
 
                         <div className="mt-3 text-[11px] text-[#9CA3AF] flex items-center gap-1.5">
-                          <Clock className="w-3 h-3 text-[#F59E0B]" />
-                          <span>Próximo horário: <strong className="text-[#F3F4F6]">{barber.availableNext}</strong></span>
+                          <Clock className="w-3 h-3 text-[#F59E0B] shrink-0" />
+                          <span className="truncate">Próximo horário: <strong className="text-[#F3F4F6]">{barber.availableNext}</strong></span>
                         </div>
                       </div>
                     </div>
@@ -860,16 +945,16 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
               </div>
 
               {/* Action Buttons */}
-              <div className="pt-4 flex items-center justify-between border-t border-white/[0.05]">
+              <div className="pt-4 flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-3 border-t border-white/[0.05]">
                 <button
                   onClick={handlePrevStep}
-                  className="px-4 py-2 text-xs font-semibold text-[#9CA3AF] hover:text-[#F3F4F6]"
+                  className="px-4 py-2 text-xs font-semibold text-[#9CA3AF] hover:text-[#F3F4F6] text-left"
                 >
                   ← Voltar para Serviços
                 </button>
                 <button
                   onClick={handleNextStep}
-                  className="h-[48px] px-6 rounded-md bg-[#F59E0B] text-[#0C0D0E] font-bold text-sm flex items-center gap-2 hover:bg-[#D97706] transition-all shadow-[0_4px_16px_rgba(245,158,11,0.2)] active:scale-[0.98]"
+                  className="h-[46px] px-5 rounded-md bg-[#F59E0B] text-[#0C0D0E] font-bold text-sm flex items-center justify-center gap-2 hover:bg-[#D97706] transition-all shadow-[0_4px_16px_rgba(245,158,11,0.2)] active:scale-[0.98]"
                 >
                   <span>Continuar para Horário</span>
                   <ChevronRight className="w-4 h-4 stroke-[2.5]" />

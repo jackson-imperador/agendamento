@@ -488,7 +488,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
         {activeTab === 'client' && contextHint === 'booking' && (
           <div className="p-2.5 rounded-lg bg-[#F59E0B]/10 border border-[#F59E0B]/35 text-[#FDE68A] text-[11px] font-semibold text-center">
-            Cadastro rápido obrigatório (10 seg): informe seu nome e WhatsApp para liberar seu agendamento.
+            Cadastro obrigatório para agendar: entre na sua conta ou cadastre-se em segundos para liberar seu horário.
           </div>
         )}
 
@@ -540,6 +540,37 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               </div>
             ) : (
               <>
+                <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#0C0D0E] border border-white/10">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsRegisterMode(false);
+                      setErrorMsg(null);
+                    }}
+                    className={`py-1.5 px-2 rounded-md text-[11px] font-bold transition-all ${
+                      !isRegisterMode
+                        ? 'bg-[#1D2125] text-[#F59E0B] border border-[#F59E0B]/40'
+                        : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
+                    }`}
+                  >
+                    Já Tenho Conta
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsRegisterMode(true);
+                      setErrorMsg(null);
+                    }}
+                    className={`py-1.5 px-2 rounded-md text-[11px] font-bold transition-all ${
+                      isRegisterMode
+                        ? 'bg-[#1D2125] text-[#F59E0B] border border-[#F59E0B]/40'
+                        : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
+                    }`}
+                  >
+                    Criar Cadastro
+                  </button>
+                </div>
+
                 <button
                   type="button"
                   disabled={googleBusy}

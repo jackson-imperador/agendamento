@@ -15,7 +15,7 @@ export const PWAInstallButton: React.FC = () => {
       <button
         onClick={install}
         title="Instalar aplicativo no celular"
-        className="flex items-center gap-1.5 h-8 sm:h-9 px-2.5 text-xs font-bold text-[#0C0D0E] bg-[#F59E0B] hover:bg-[#D97706] rounded-lg transition-all shadow-sm shrink-0 active:scale-95"
+        className="flex items-center gap-1 h-7 sm:h-9 px-1.5 sm:px-2.5 text-xs font-bold text-[#0C0D0E] bg-[#F59E0B] hover:bg-[#D97706] rounded-lg transition-all shadow-sm shrink-0 active:scale-95"
       >
         <Download className="w-3.5 h-3.5" />
         <span className="hidden sm:inline">Instalar App</span>
@@ -29,7 +29,7 @@ export const PWAInstallButton: React.FC = () => {
         <button
           onClick={() => setShowIOSGuide(true)}
           title="Instalar no iPhone"
-          className="flex items-center gap-1.5 h-8 sm:h-9 px-2 text-xs font-bold text-[#FBBF24] bg-[#151719] hover:bg-[#1D2125] border border-[#F59E0B]/30 rounded-lg transition-colors shrink-0 active:scale-95"
+          className="flex items-center gap-1 h-7 sm:h-9 px-1.5 sm:px-2 text-xs font-bold text-[#FBBF24] bg-[#151719] hover:bg-[#1D2125] border border-[#F59E0B]/30 rounded-lg transition-colors shrink-0 active:scale-95"
         >
           <Smartphone className="w-3.5 h-3.5 text-[#F59E0B]" />
           <span className="hidden sm:inline">App iOS</span>

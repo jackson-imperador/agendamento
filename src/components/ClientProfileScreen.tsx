@@ -314,7 +314,7 @@ export const ClientProfileScreen: React.FC<ClientProfileScreenProps> = ({
 
           {/* Paid VIP Plan Status Card */}
           <div
-            className={`rounded-xl p-4 border min-w-[260px] lg:max-w-xs space-y-2 ${
+            className={`rounded-xl p-4 border w-full sm:min-w-[260px] lg:max-w-xs space-y-2 ${
               activeVipSubscriber
                 ? 'bg-gradient-to-br from-[#23190C] to-[#14120E] border-[#F59E0B]/50 shadow-[0_8px_24px_rgba(245,158,11,0.12)]'
                 : 'bg-[#121314] border-white/10'
