@@ -608,11 +608,16 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
           ? 'total'
           : 'presencial',
         pixAmount: pixAmountVal,
-        pixStatus: isCoveredByActiveVip ? 'paid' : isPixPaid ? 'paid' : 'pending',
-        paymentStatus: isCoveredByActiveVip ? 'paid' : isPixPaid ? 'paid' : 'pending',
+        pixStatus: isCoveredByActiveVip ? 'paid' : 'pending',
+        paymentStatus: isCoveredByActiveVip ? 'paid' : 'pending',
         clientName: resolvedName,
         clientPhone: resolvedPhone,
-        clientNotes: clientNotes + (includeWhisky ? ' [Dose de Single Malt no Lounge solicitada]' : ''),
+        clientNotes:
+          clientNotes +
+          (includeWhisky ? ' [Dose de Single Malt no Lounge solicitada]' : '') +
+          (isPixPaid && paymentOption !== 'presencial' && !isCoveredByActiveVip
+            ? ' [Pix informado pelo cliente — conferir comprovante no banco]'
+            : ''),
         vipPlanId: bookingVipValidation.hasActivePlan ? bookingVipValidation.planId : undefined,
         vipPlanName: bookingVipValidation.hasActivePlan ? bookingVipValidation.planName : undefined,
         coveredByVipPlan: bookingVipValidation.coverageStatus === 'included',
@@ -1872,8 +1877,8 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                             Agendamento mediante pagamento antecipado
                           </strong>
                           <span className="text-[11px] text-[#d8c3ad]">
-                            Para confirmar este horário, faça o Pix abaixo e toque em{' '}
-                            <strong>&ldquo;Já fiz o Pix (Confirmar Pagamento)&rdquo;</strong>.
+                            Para confirmar este horário, faça o Pix abaixo, toque em{' '}
+                            <strong>&ldquo;Informar Pix Realizado&rdquo;</strong> e envie o comprovante no WhatsApp (a confirmação de pago é feita após conferência no banco).
                           </span>
                         </div>
                       </div>
@@ -2079,7 +2084,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                   ) : isPaymentRequiredForBooking && !isPixPaid ? (
                     <>
                       <Lock className="w-4 h-4 text-[#F59E0B]" />
-                      <span>Confirme o Pix Acima para Agendar</span>
+                      <span>Informe o Envio do Pix Acima</span>
                     </>
                   ) : isSubmitting ? (
                     <span className="flex items-center gap-2">

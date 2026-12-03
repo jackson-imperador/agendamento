@@ -775,6 +775,19 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
     notify(`Status alterado para "${labelMap[newStatus] || newStatus}".`);
   };
 
+  const handleToggleAdminPaymentStatus = (id: string, currentlyPaid: boolean) => {
+    const nextStatus: 'pending' | 'paid' = currentlyPaid ? 'pending' : 'paid';
+    const updated = appointments.map((a) =>
+      a.id === id ? { ...a, pixStatus: nextStatus, paymentStatus: nextStatus } : a
+    );
+    onUpdateAppointments(updated);
+    notify(
+      nextStatus === 'paid'
+        ? 'Pagamento confirmado como PAGO!'
+        : 'Pagamento marcado como PENDENTE.'
+    );
+  };
+
   const filteredAppointments = useMemo(() => {
     return appointments.filter((appt) => {
       const matchesSearch =
@@ -2055,6 +2068,20 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                           </div>
 
                           <div className="grid grid-cols-2 sm:flex flex-wrap items-center gap-2 w-full md:w-auto">
+                            {appt.status !== 'cancelled' && (
+                              <button
+                                onClick={() => handleToggleAdminPaymentStatus(appt.id, isPaid)}
+                                className={`h-10 md:h-9 px-3 rounded-xl md:rounded-lg border text-xs font-bold flex items-center justify-center gap-1.5 transition-all active:scale-95 shadow-sm ${
+                                  isPaid
+                                    ? 'bg-[#86efac]/15 hover:bg-[#86efac]/25 text-[#86efac] border-[#86efac]/40'
+                                    : 'bg-[#F59E0B]/15 hover:bg-[#F59E0B]/25 text-[#FBBF24] border-[#F59E0B]/40'
+                                }`}
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>{isPaid ? 'Pago ✓' : 'Confirmar Pago'}</span>
+                              </button>
+                            )}
+
                             {appt.status === 'confirmed' && (
                               <button
                                 onClick={() => handleToggleAppointmentStatus(appt.id, 'in_progress')}

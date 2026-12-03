@@ -27,7 +27,11 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
   const [whatsappAlert, setWhatsappAlert] = useState(true);
   const [copied, setCopied] = useState(false);
   const [copiedMsg, setCopiedMsg] = useState(false);
-  const [autoOpened, setAutoOpened] = useState(false);
+
+  useEffect(() => {
+    setCopied(false);
+    setCopiedMsg(false);
+  }, [appointment?.id]);
 
   if (!appointment) return null;
 
@@ -37,28 +41,9 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
 
   // Determine main destination phone
   const primaryPhone = destination === 'barber' ? barberPhone : ownerPhone;
-  const primaryLabel = destination === 'barber'
-    ? `WhatsApp do Barbeiro (${appointment.barberName.split(' ')[0]})`
-    : `WhatsApp Oficial / Dono (${ownerPhone})`;
 
   const primaryWhatsappUrl = formatBarberWhatsAppUrl(primaryPhone, appointment);
   const barberWhatsappUrl = formatBarberWhatsAppUrl(barberPhone, appointment);
-  const ownerWhatsappUrl = formatBarberWhatsAppUrl(ownerPhone, appointment);
-
-  // Auto-open WhatsApp on mount if enabled
-  useEffect(() => {
-    if (appointment && atelierConfig?.autoOpenWhatsAppOnBooking !== false && !autoOpened) {
-      setAutoOpened(true);
-      const timer = setTimeout(() => {
-        try {
-          window.open(primaryWhatsappUrl, '_blank', 'noopener,noreferrer');
-        } catch (e) {
-          console.warn('Auto-open WhatsApp popup was prevented by browser policy:', e);
-        }
-      }, 700);
-      return () => clearTimeout(timer);
-    }
-  }, [appointment?.id, primaryWhatsappUrl, atelierConfig?.autoOpenWhatsAppOnBooking, autoOpened]);
 
   const shopName = atelierConfig?.name || 'Barbearia IMPERADOR';
   const shopLocation = `${atelierConfig?.address || 'Rio de Janeiro'} · ${atelierConfig?.city || 'Rio de Janeiro - RJ'}`;
@@ -94,7 +79,7 @@ END:VCALENDAR`;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="relative w-full max-w-lg max-h-[92vh] overflow-y-auto scrollbar-none rounded-2xl bg-[#151719]/95 border border-[#F59E0B]/30 shadow-[0_20px_50px_rgba(0,0,0,0.9)]">
+      <div className="relative w-full max-w-lg max-h-[92vh] overflow-y-auto overflow-x-hidden scrollbar-none rounded-2xl bg-[#151719]/95 border border-[#F59E0B]/30 shadow-[0_20px_50px_rgba(0,0,0,0.9)]">
         {/* Amber Luminous Backlight Glow */}
         <div className="absolute top-0 right-0 w-80 h-80 bg-[radial-gradient(ellipse_at_top_right,rgba(245,158,11,0.18),transparent_70%)] pointer-events-none" />
 
@@ -198,6 +183,8 @@ END:VCALENDAR`;
             totalAmount={appointment.price}
             appointmentId={appointment.id}
             pixConfig={pixConfig}
+            alreadyPaid={appointment.pixStatus === 'paid' || appointment.paymentStatus === 'paid'}
+            whatsappReceiptUrl={primaryWhatsappUrl}
             onPaymentConfirmed={(type, amount) => {
               if (onPixPaymentConfirmed) {
                 onPixPaymentConfirmed(appointment.id, type, amount);

@@ -2114,41 +2114,43 @@ export default function App() {
       )}
 
       {/* Confirmation Modal Pass with Direct Master Barber WhatsApp link & Pix QR Code */}
-      <ConfirmationModal
-        appointment={confirmedAppointment}
-        barber={barbers.find((b) => b.id === confirmedAppointment?.barberId) || null}
-        pixConfig={pixConfig}
-        atelierConfig={atelierConfig}
-        onPixPaymentConfirmed={(appId, type, amount) => {
-          setAppointments((prev) =>
-            prev.map((a) =>
-              a.id === appId
-                ? {
-                    ...a,
-                    paymentMethod: 'pix',
-                    paymentType: type,
-                    pixAmount: amount,
-                    pixStatus: 'paid'
-                  }
-                : a
-            )
-          );
-          if (auth.currentUser?.emailVerified) {
-            updateAppointmentFieldsInCloud(appId, {
-              paymentMethod: 'pix',
-              paymentType: type,
-              pixAmount: amount,
-              pixStatus: 'paid',
-            }).catch((err) => console.warn('Erro ao salvar Pix na nuvem:', err));
-          }
-        }}
-        onClose={() => setConfirmedAppointment(null)}
-        onViewAppointments={() => {
-          setConfirmedAppointment(null);
-          setCurrentTab('appointments');
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-        }}
-      />
+      {confirmedAppointment && (
+        <ConfirmationModal
+          appointment={confirmedAppointment}
+          barber={barbers.find((b) => b.id === confirmedAppointment.barberId) || null}
+          pixConfig={pixConfig}
+          atelierConfig={atelierConfig}
+          onPixPaymentConfirmed={(appId, type, amount) => {
+            setAppointments((prev) =>
+              prev.map((a) =>
+                a.id === appId
+                  ? {
+                      ...a,
+                      paymentMethod: 'pix',
+                      paymentType: type,
+                      pixAmount: amount,
+                      pixStatus: a.pixStatus === 'paid' ? 'paid' : 'pending'
+                    }
+                  : a
+              )
+            );
+            if (auth.currentUser?.emailVerified) {
+              updateAppointmentFieldsInCloud(appId, {
+                paymentMethod: 'pix',
+                paymentType: type,
+                pixAmount: amount,
+                pixStatus: 'pending',
+              }).catch((err) => console.warn('Erro ao salvar Pix na nuvem:', err));
+            }
+          }}
+          onClose={() => setConfirmedAppointment(null)}
+          onViewAppointments={() => {
+            setConfirmedAppointment(null);
+            setCurrentTab('appointments');
+            window.scrollTo({ top: 0, behavior: 'auto' });
+          }}
+        />
+      )}
 
       {/* Floating Real-Time Call Notification Toast for Collaborators / Master */}
       <AnimatePresence>
