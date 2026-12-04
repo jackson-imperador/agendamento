@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { Scissors, Sparkles, Check, ChevronRight, Clock, Star, Calendar, ShieldCheck, UserCheck, Lock, AlertCircle, Ban, AlertTriangle, ShieldAlert, Users, Activity, UserPlus, Phone, ArrowRight, Eye, EyeOff } from 'lucide-react';
+import { Scissors, Sparkles, Check, ChevronRight, Clock, Star, Calendar, ShieldCheck, UserCheck, Lock, AlertCircle, Ban, AlertTriangle, ShieldAlert, Users, UserPlus, Phone, ArrowRight, Eye, EyeOff } from 'lucide-react';
 import { Barber, Service, Appointment, BlockedSlot, SlotAvailability, ClientUser, BlockedClient, VipSubscriber, VipClubConfig } from '../types';
 import { SERVICES_CATALOG, MASTER_BARBERS, DEFAULT_VIP_PLANS, INITIAL_CLIENT_USER } from '../data/barberData';
 import { formatCurrencyBRL, generateDatesList, computeSlotAvailability, countClientsAhead, DEFAULT_BASE_TIME_SLOTS, formatBrazilPhone } from '../utils/formatters';
@@ -186,101 +186,6 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
     );
   }, [appointments, selectedDate, selectedTime, selectedBarber]);
 
-  // Shop-wide Occupancy Map ("Mapa de Ocupação") for the selected date
-  const [inspectedOccupancyTime, setInspectedOccupancyTime] = useState<string | null>(null);
-
-  const occupancyMapData = useMemo(() => {
-    const activeBarbers = barbers.length > 0 ? barbers : [];
-    const totalBarbers = Math.max(activeBarbers.length, 1);
-
-    const slots = baseTimeSlots.map((time) => {
-      const chairStates = activeBarbers.map((barber) => {
-        const activeAppt = appointments.find(
-          (a) =>
-            (a.status === 'confirmed' || a.status === 'in_progress') &&
-            a.date === selectedDate &&
-            a.time === time &&
-            a.barberId === barber.id
-        );
-        if (activeAppt) {
-          return {
-            barber,
-            state: activeAppt.status === 'in_progress' ? ('in_progress' as const) : ('booked' as const)
-          };
-        }
-
-        const isBlocked = blockedSlots.some(
-          (b) => b.date === selectedDate && b.time === time && (b.barberId === 'all' || b.barberId === barber.id)
-        );
-        if (isBlocked) {
-          return { barber, state: 'blocked' as const };
-        }
-
-        return { barber, state: 'free' as const };
-      });
-
-      // Also include any 'any-master' bookings on this date/time
-      const anyMasterBookings = appointments.filter(
-        (a) =>
-          (a.status === 'confirmed' || a.status === 'in_progress') &&
-          a.date === selectedDate &&
-          a.time === time &&
-          a.barberId === 'any-master'
-      ).length;
-
-      const specificBooked = chairStates.filter((c) => c.state === 'booked' || c.state === 'in_progress').length;
-      const inProgressCount = chairStates.filter((c) => c.state === 'in_progress').length;
-      const blockedCount = chairStates.filter((c) => c.state === 'blocked').length;
-      const totalBooked = Math.min(totalBarbers, specificBooked + anyMasterBookings);
-      const rawFreeBarbers = chairStates.filter((c) => c.state === 'free').map((c) => c.barber);
-      const freeBarbers =
-        anyMasterBookings > 0
-          ? rawFreeBarbers.slice(0, Math.max(0, rawFreeBarbers.length - anyMasterBookings))
-          : rawFreeBarbers;
-
-      const occupiedOrBlocked = Math.min(totalBarbers, totalBooked + blockedCount);
-      const occupancyPercent = Math.round((occupiedOrBlocked / totalBarbers) * 100);
-
-      let level: 'free' | 'partial' | 'full' | 'blocked' = 'free';
-      if (totalBooked === 0 && blockedCount >= totalBarbers) {
-        level = 'blocked';
-      } else if (freeBarbers.length === 0 && totalBooked > 0) {
-        level = 'full';
-      } else if (totalBooked > 0 || blockedCount > 0) {
-        level = 'partial';
-      }
-
-      return {
-        time,
-        chairStates,
-        totalBarbers,
-        totalBooked,
-        inProgressCount,
-        blockedCount,
-        freeBarbers,
-        occupancyPercent,
-        level
-      };
-    });
-
-    const totallyFreeSlots = slots.filter((s) => s.level === 'free').length;
-    const partialSlots = slots.filter((s) => s.level === 'partial').length;
-    const fullSlots = slots.filter((s) => s.level === 'full').length;
-    const blockedShopSlots = slots.filter((s) => s.level === 'blocked').length;
-    const activeShopCapacity = Math.max(1, (slots.length - blockedShopSlots) * totalBarbers);
-    const totalDayBookings = slots.reduce((sum, s) => sum + s.totalBooked, 0);
-    const dayOccupancyPercent = Math.min(100, Math.round((totalDayBookings / activeShopCapacity) * 100));
-
-    return {
-      slots,
-      totallyFreeSlots,
-      partialSlots,
-      fullSlots,
-      blockedShopSlots,
-      dayOccupancyPercent
-    };
-  }, [barbers, baseTimeSlots, appointments, blockedSlots, selectedDate]);
-
   // Date-level occupancy summary for the date carousel
   const dateOccupancyMap = useMemo(() => {
     const totalBarbers = Math.max(barbers.length, 1);
@@ -300,11 +205,6 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
 
     return map;
   }, [datesList, appointments, barbers.length, baseTimeSlots.length]);
-
-  const inspectedMapSlot = useMemo(() => {
-    const targetTime = inspectedOccupancyTime || selectedTime;
-    return occupancyMapData.slots.find((s) => s.time === targetTime) || occupancyMapData.slots[0];
-  }, [occupancyMapData.slots, inspectedOccupancyTime, selectedTime]);
 
   // Client Details Form (auto-filled if user is logged in as an affiliated member)
   const [clientName, setClientName] = useState(currentUser?.name || '');
@@ -986,7 +886,6 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                         type="button"
                         onClick={() => {
                           setSelectedDate(d.dateStr);
-                          setInspectedOccupancyTime(null);
                         }}
                         className={`min-w-[82px] py-2.5 px-3 rounded-md flex flex-col items-center justify-center transition-all border shrink-0 ${
                           isSelected
@@ -1025,203 +924,6 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                     );
                   })}
                 </div>
-              </div>
-
-              {/* MAPA DE OCUPAÇÃO DA BARBEARIA (FLUXO POR HORÁRIO NA DATA SELECIONADA) */}
-              <div className="p-3.5 sm:p-4 rounded-xl bg-[#121314] border border-white/[0.08] space-y-3.5">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-white/[0.06] pb-3">
-                  <div>
-                    <h3 className="text-xs sm:text-sm font-extrabold text-[#F3F4F6] flex items-center gap-2">
-                      <Activity className="w-4 h-4 text-[#F59E0B]" />
-                      <span>Mapa de Ocupação da Barbearia</span>
-                    </h3>
-                    <p className="text-[11px] text-[#9CA3AF] mt-0.5">
-                      Veja em tempo real quais horários estão totalmente livres, com ocupação parcial ou lotados nesta data.
-                    </p>
-                  </div>
-
-                  <div className="flex items-center gap-2 bg-[#0C0D0E] px-3 py-1.5 rounded-lg border border-white/10 shrink-0 self-start sm:self-auto">
-                    <span className="text-[10px] uppercase font-bold text-[#9CA3AF]">Fluxo do Dia:</span>
-                    <strong className="text-xs font-black font-mono text-[#FBBF24]">
-                      {occupancyMapData.dayOccupancyPercent}% ocupado
-                    </strong>
-                  </div>
-                </div>
-
-                {/* Mapa Summary Counters */}
-                <div className="grid grid-cols-3 gap-2 text-[10px] sm:text-[11px]">
-                  <div className="px-2.5 py-2 rounded-lg bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-between gap-1">
-                    <span className="text-emerald-300 font-bold truncate">Totalmente Livres</span>
-                    <strong className="font-mono text-emerald-300 text-xs">{occupancyMapData.totallyFreeSlots}</strong>
-                  </div>
-                  <div className="px-2.5 py-2 rounded-lg bg-amber-500/10 border border-amber-500/25 flex items-center justify-between gap-1">
-                    <span className="text-amber-300 font-bold truncate">Ocupação Parcial</span>
-                    <strong className="font-mono text-amber-300 text-xs">{occupancyMapData.partialSlots}</strong>
-                  </div>
-                  <div className="px-2.5 py-2 rounded-lg bg-red-500/10 border border-red-500/25 flex items-center justify-between gap-1">
-                    <span className="text-red-300 font-bold truncate">Ocupação Total</span>
-                    <strong className="font-mono text-red-300 text-xs">{occupancyMapData.fullSlots}</strong>
-                  </div>
-                </div>
-
-                {/* Occupancy Heatmap Cells */}
-                <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
-                  {occupancyMapData.slots.map((slotMap) => {
-                    const isInspected = inspectedMapSlot?.time === slotMap.time;
-                    const barColor =
-                      slotMap.level === 'full'
-                        ? 'bg-red-500'
-                        : slotMap.level === 'partial'
-                        ? 'bg-[#F59E0B]'
-                        : slotMap.level === 'blocked'
-                        ? 'bg-[#ffb4ab]/60'
-                        : 'bg-emerald-400';
-
-                    const badgeText =
-                      slotMap.level === 'free'
-                        ? 'Livre'
-                        : slotMap.level === 'partial'
-                        ? `Parcial (${slotMap.totalBooked}/${slotMap.totalBarbers})`
-                        : slotMap.level === 'full'
-                        ? 'Lotado'
-                        : 'Pausa';
-
-                    const badgeColor =
-                      slotMap.level === 'free'
-                        ? 'text-emerald-400'
-                        : slotMap.level === 'partial'
-                        ? 'text-[#FBBF24]'
-                        : slotMap.level === 'full'
-                        ? 'text-red-400'
-                        : 'text-[#ffb4ab]';
-
-                    return (
-                      <button
-                        key={slotMap.time}
-                        type="button"
-                        onClick={() => {
-                          setInspectedOccupancyTime(slotMap.time);
-                          const selectedBarberIsFree =
-                            selectedBarber &&
-                            slotMap.freeBarbers.some((fb) => fb.id === selectedBarber.id);
-                          if (selectedBarberIsFree) {
-                            setSelectedTime(slotMap.time);
-                          }
-                        }}
-                        className={`p-2 rounded-lg border text-left transition-all ${
-                          isInspected
-                            ? 'bg-[#1D2125] border-[#F59E0B] ring-1 ring-[#F59E0B]/40'
-                            : 'bg-[#0C0D0E] hover:bg-[#151719] border-white/[0.07]'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-1 mb-1">
-                          <span className="text-xs font-black font-mono text-[#F3F4F6]">
-                            {slotMap.time}
-                          </span>
-                          {/* Mini chair dots */}
-                          <div className="flex items-center gap-0.5">
-                            {slotMap.chairStates.map((cs, idx) => (
-                              <span
-                                key={idx}
-                                title={`${cs.barber.name}: ${
-                                  cs.state === 'free'
-                                    ? 'Livre'
-                                    : cs.state === 'in_progress'
-                                    ? 'Em Atendimento'
-                                    : cs.state === 'booked'
-                                    ? 'Ocupado'
-                                    : 'Não Trabalha'
-                                }`}
-                                className={`w-1.5 h-1.5 rounded-full ${
-                                  cs.state === 'free'
-                                    ? 'bg-emerald-400'
-                                    : cs.state === 'in_progress'
-                                    ? 'bg-sky-400'
-                                    : cs.state === 'booked'
-                                    ? 'bg-[#F59E0B]'
-                                    : 'bg-red-400/70'
-                                }`}
-                              />
-                            ))}
-                          </div>
-                        </div>
-
-                        {/* Visual occupancy progress bar */}
-                        <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden mb-1">
-                          <div
-                            className={`h-full transition-all duration-300 ${barColor}`}
-                            style={{
-                              width: `${
-                                slotMap.level === 'free' ? 100 : Math.max(20, slotMap.occupancyPercent)
-                              }%`,
-                              opacity: slotMap.level === 'free' ? 0.35 : 1
-                            }}
-                          />
-                        </div>
-
-                        <span className={`text-[9px] font-bold uppercase block truncate ${badgeColor}`}>
-                          {badgeText}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {/* Selected Map Time Breakdown + 1-click free barber switch */}
-                {inspectedMapSlot && (
-                  <div className="p-2.5 sm:p-3 rounded-lg bg-[#0C0D0E] border border-white/[0.06] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-[11px]">
-                    <div className="space-y-0.5">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <strong className="text-[#F3F4F6] font-mono">
-                          Horário {inspectedMapSlot.time}:
-                        </strong>
-                        <span
-                          className={`font-bold uppercase text-[10px] px-2 py-0.5 rounded-full ${
-                            inspectedMapSlot.level === 'free'
-                              ? 'bg-emerald-500/15 text-emerald-300'
-                              : inspectedMapSlot.level === 'partial'
-                              ? 'bg-amber-500/15 text-[#FBBF24]'
-                              : inspectedMapSlot.level === 'full'
-                              ? 'bg-red-500/15 text-red-300'
-                              : 'bg-[#ffb4ab]/15 text-[#ffb4ab]'
-                          }`}
-                        >
-                          {inspectedMapSlot.level === 'free'
-                            ? 'Totalmente Livre (0 agendamentos)'
-                            : inspectedMapSlot.level === 'partial'
-                            ? `Ocupação Parcial (${inspectedMapSlot.totalBooked} de ${inspectedMapSlot.totalBarbers} ocupados)`
-                            : inspectedMapSlot.level === 'full'
-                            ? 'Ocupação Total (Todos ocupados)'
-                            : 'Horário Bloqueado / Pausa'}
-                        </span>
-                      </div>
-                      <p className="text-[#9CA3AF]">
-                        {inspectedMapSlot.freeBarbers.length > 0
-                          ? `Profissionais livres neste horário: ${inspectedMapSlot.freeBarbers
-                              .map((b) => b.name.split(' ')[0])
-                              .join(', ')}.`
-                          : 'Nenhum profissional disponível neste horário — escolha outro horário ao lado.'}
-                      </p>
-                    </div>
-
-                    {inspectedMapSlot.level === 'partial' &&
-                      selectedBarber &&
-                      !inspectedMapSlot.freeBarbers.some((fb) => fb.id === selectedBarber.id) &&
-                      inspectedMapSlot.freeBarbers.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const nextFree = inspectedMapSlot.freeBarbers[0];
-                            setSelectedBarber(nextFree);
-                            setSelectedTime(inspectedMapSlot.time);
-                          }}
-                          className="px-3 py-1.5 rounded-lg bg-[#F59E0B]/15 hover:bg-[#F59E0B]/25 border border-[#F59E0B]/40 text-[#FBBF24] font-bold text-[10px] uppercase tracking-wider whitespace-nowrap shrink-0 transition-colors"
-                        >
-                          Agendar com {inspectedMapSlot.freeBarbers[0].name.split(' ')[0]} às {inspectedMapSlot.time}
-                        </button>
-                      )}
-                  </div>
-                )}
               </div>
 
               {/* Horizontal Time Chips */}
