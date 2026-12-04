@@ -6,7 +6,7 @@
 3. **Immutable Audit & Ownership Fields**: `ownerUid` and `serverCreatedAt` are strictly immutable after creation across all entities.
 4. **Terminal State Locking**: Cancelled appointments (`status == 'cancelled'`) cannot be reopened or modified by non-admin clients.
 5. **Bounded Arrays & Strict String Sizes**: Every string property enforces an explicit `.size()` ceiling, `resultPhotos` is capped at 6 compressed items, `staffEmails` is capped at 25 emails, and `bookedSlotKeys` is capped at 1000 keys.
-6. **Public Non-PII Isolation**: `/public_storefront/{docId}` only permits `get` on `'catalog'` and `'schedule'` (zero `list`, zero client emails/phones/PINs).
+6. **Public Non-PII Isolation**: `/public_storefront/{docId}` only permits `get` on `'catalog'`, `'services'`, `'gallery'`, `'courses'`, `'pix'`, and `'schedule'` (zero `list`, zero client emails/phones/PINs).
 7. **Server Timestamps**: `serverCreatedAt` and `serverUpdatedAt` must strictly equal `request.time`.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads (Expected: PERMISSION_DENIED)

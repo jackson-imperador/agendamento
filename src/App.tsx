@@ -9,7 +9,12 @@ import {
   subscribePublicStorefront,
   subscribeAuthenticatedUserData,
   savePublicCatalogToCloud,
+  savePublicServicesToCloud,
+  savePublicGalleryToCloud,
+  savePublicCoursesToCloud,
+  savePublicPixToCloud,
   savePublicScheduleToCloud,
+  CloudSaveResult,
   updateBookedSlotInCloud,
   upsertClientProfileInCloud,
   incrementClientPointsInCloud,
@@ -85,7 +90,6 @@ import {
   Clock,
   MapPin,
   Award,
-  Wine,
   ChevronRight,
   Smartphone,
   Monitor,
@@ -138,6 +142,8 @@ export default function App() {
   const [isShareModalOpen, setIsShareModalOpen] = useState<boolean>(false);
   const [cloudBookedSlotKeys, setCloudBookedSlotKeys] = useState<string[]>([]);
   const [cloudClientPhotos, setCloudClientPhotos] = useState<GalleryItem[]>([]);
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
   const hasLoadedCloudNotifsRef = useRef<boolean>(false);
   const knownNotifIdsRef = useRef<Set<string>>(new Set());
 
@@ -675,7 +681,7 @@ export default function App() {
     return unsub;
   }, []);
 
-  // Seed public catalog & schedule if bootstrapped admin connects for the first time
+  // Seed split public storefront documents if bootstrapped admin connects for the first time
   useEffect(() => {
     if (!firebaseUser || !firebaseUser.emailVerified || !isBootstrappedAdminEmail(firebaseUser.email)) {
       return;
@@ -683,13 +689,30 @@ export default function App() {
     let cancelled = false;
     (async () => {
       try {
-        const [catalogSnap, scheduleSnap] = await Promise.all([
+        const [catalogSnap, servicesSnap, gallerySnap, coursesSnap, pixSnap, scheduleSnap] = await Promise.all([
           getDoc(doc(db, 'public_storefront', 'catalog')),
+          getDoc(doc(db, 'public_storefront', 'services')),
+          getDoc(doc(db, 'public_storefront', 'gallery')),
+          getDoc(doc(db, 'public_storefront', 'courses')),
+          getDoc(doc(db, 'public_storefront', 'pix')),
           getDoc(doc(db, 'public_storefront', 'schedule')),
         ]);
         if (cancelled) return;
+        const snapshot = latestCatalogRef.current;
         if (!catalogSnap.exists()) {
-          await savePublicCatalogToCloud(latestCatalogRef.current);
+          await savePublicCatalogToCloud(snapshot);
+        }
+        if (!servicesSnap.exists()) {
+          await savePublicServicesToCloud(snapshot.services);
+        }
+        if (!gallerySnap.exists()) {
+          await savePublicGalleryToCloud(snapshot.galleryItems);
+        }
+        if (!coursesSnap.exists()) {
+          await savePublicCoursesToCloud(snapshot.courses);
+        }
+        if (!pixSnap.exists()) {
+          await savePublicPixToCloud(snapshot.pixConfig);
         }
         if (!scheduleSnap.exists()) {
           await savePublicScheduleToCloud(latestScheduleRef.current);
@@ -1066,13 +1089,11 @@ export default function App() {
       });
       return;
     }
-    const nextGallery = [newItem, ...galleryItems];
+    const nextGallery = [newItem, ...latestCatalogRef.current.galleryItems];
+    latestCatalogRef.current = { ...latestCatalogRef.current, galleryItems: nextGallery };
     setGalleryItems(nextGallery);
     if (isBootstrappedAdminEmail(auth.currentUser?.email)) {
-      savePublicCatalogToCloud({
-        ...latestCatalogRef.current,
-        galleryItems: nextGallery,
-      }).catch(() => {});
+      trackCloudSave(() => savePublicGalleryToCloud(nextGallery));
     }
   };
 
@@ -1318,68 +1339,113 @@ export default function App() {
   };
 
   // Admin catalog & schedule cloud persistence wrappers
-  const syncCatalogPatch = (patch: Partial<typeof latestCatalogRef.current>) => {
-    if (!isBootstrappedAdminEmail(auth.currentUser?.email)) return;
-    savePublicCatalogToCloud({
-      ...latestCatalogRef.current,
-      ...patch,
-    }).catch((err) => console.warn('Erro ao salvar catálogo na nuvem:', err));
+  const trackCloudSave = async (op: () => Promise<CloudSaveResult>) => {
+    if (!isBootstrappedAdminEmail(auth.currentUser?.email) || !auth.currentUser?.emailVerified) {
+      setCloudSyncStatus('error');
+      setCloudSyncError('Conecte sua conta Google de proprietário (jackson.tcrx@gmail.com) para gravar na nuvem.');
+      return;
+    }
+    setCloudSyncStatus('saving');
+    setCloudSyncError(null);
+    const res = await op();
+    if (res.ok) {
+      setCloudSyncStatus('saved');
+      setCloudSyncError(null);
+    } else {
+      setCloudSyncStatus('error');
+      setCloudSyncError(res.error || 'Falha ao sincronizar na nuvem. Verifique sua internet.');
+    }
+  };
+
+  const syncCatalogMetaPatch = (patch: Partial<typeof latestCatalogRef.current>) => {
+    const merged = { ...latestCatalogRef.current, ...patch };
+    latestCatalogRef.current = merged;
+    trackCloudSave(() => savePublicCatalogToCloud(merged));
+  };
+
+  const handleForceSyncAllToCloud = async () => {
+    if (!isBootstrappedAdminEmail(auth.currentUser?.email) || !auth.currentUser?.emailVerified) {
+      setCloudSyncStatus('error');
+      setCloudSyncError('Conecte sua conta Google de proprietário para sincronizar tudo na nuvem.');
+      return;
+    }
+    setCloudSyncStatus('saving');
+    setCloudSyncError(null);
+    const snap = latestCatalogRef.current;
+    const results = await Promise.all([
+      savePublicCatalogToCloud(snap),
+      savePublicServicesToCloud(snap.services),
+      savePublicGalleryToCloud(snap.galleryItems),
+      savePublicCoursesToCloud(snap.courses),
+      savePublicPixToCloud(snap.pixConfig),
+      savePublicScheduleToCloud(latestScheduleRef.current),
+    ]);
+    const failed = results.find((r) => !r.ok);
+    if (failed) {
+      setCloudSyncStatus('error');
+      setCloudSyncError(failed.error || 'Erro ao sincronizar um dos itens na nuvem.');
+    } else {
+      setCloudSyncStatus('saved');
+      setCloudSyncError(null);
+    }
   };
 
   const handleAdminUpdateServices = (next: Service[]) => {
+    latestCatalogRef.current = { ...latestCatalogRef.current, services: next };
     setServices(next);
-    syncCatalogPatch({ services: next });
+    trackCloudSave(() => savePublicServicesToCloud(next));
   };
   const handleAdminUpdateBarbers = (next: Barber[]) => {
     setBarbers(next);
-    syncCatalogPatch({ barbers: next });
+    syncCatalogMetaPatch({ barbers: next });
   };
   const handleAdminUpdateCourses = (next: Course[]) => {
+    latestCatalogRef.current = { ...latestCatalogRef.current, courses: next };
     setCourses(next);
-    syncCatalogPatch({ courses: next });
+    trackCloudSave(() => savePublicCoursesToCloud(next));
   };
   const handleAdminUpdateGallery = (next: GalleryItem[]) => {
+    latestCatalogRef.current = { ...latestCatalogRef.current, galleryItems: next };
     setGalleryItems(next);
-    syncCatalogPatch({ galleryItems: next });
+    trackCloudSave(() => savePublicGalleryToCloud(next));
   };
   const handleAdminUpdateAtelierConfig = (next: AtelierConfig) => {
     setAtelierConfig(next);
-    syncCatalogPatch({ atelierConfig: next });
+    syncCatalogMetaPatch({ atelierConfig: next });
   };
   const handleAdminUpdateRewards = (next: Reward[]) => {
     setRewards(next);
-    syncCatalogPatch({ rewards: next });
+    syncCatalogMetaPatch({ rewards: next });
   };
   const handleAdminUpdateVipConfig = (next: VipClubConfig) => {
     setVipConfig(next);
-    syncCatalogPatch({ vipConfig: next });
+    syncCatalogMetaPatch({ vipConfig: next });
   };
   const handleAdminUpdatePixConfig = (next: PixConfig) => {
+    latestCatalogRef.current = { ...latestCatalogRef.current, pixConfig: next };
     setPixConfig(next);
-    syncCatalogPatch({ pixConfig: next });
+    trackCloudSave(() => savePublicPixToCloud(next));
   };
   const handleAdminUpdateSpecialties = (next: SpecialtyCategory[]) => {
     setSpecialties(next);
-    syncCatalogPatch({ specialties: next });
+    syncCatalogMetaPatch({ specialties: next });
   };
 
   const handleUpdateBlockedSlotsSync = (next: BlockedSlot[]) => {
+    const nextSchedule = { ...latestScheduleRef.current, blockedSlots: next };
+    latestScheduleRef.current = nextSchedule;
     setBlockedSlots(next);
     if (isBootstrappedAdminEmail(auth.currentUser?.email)) {
-      savePublicScheduleToCloud({
-        ...latestScheduleRef.current,
-        blockedSlots: next,
-      }).catch((err) => console.warn('Erro ao salvar bloqueios na nuvem:', err));
+      trackCloudSave(() => savePublicScheduleToCloud(nextSchedule));
     }
   };
 
   const handleAdminUpdateBaseTimeSlots = (next: string[]) => {
+    const nextSchedule = { ...latestScheduleRef.current, baseTimeSlots: next };
+    latestScheduleRef.current = nextSchedule;
     setBaseTimeSlots(next);
     if (isBootstrappedAdminEmail(auth.currentUser?.email)) {
-      savePublicScheduleToCloud({
-        ...latestScheduleRef.current,
-        baseTimeSlots: next,
-      }).catch((err) => console.warn('Erro ao salvar horários na nuvem:', err));
+      trackCloudSave(() => savePublicScheduleToCloud(nextSchedule));
     }
   };
 
@@ -1393,23 +1459,24 @@ export default function App() {
     setBaseTimeSlots(DEFAULT_BASE_TIME_SLOTS);
     setRewards(REWARDS_CATALOG);
     setVipConfig(INITIAL_VIP_CONFIG);
+    latestCatalogRef.current = {
+      atelierConfig: INITIAL_ATELIER_CONFIG,
+      services: SERVICES_CATALOG,
+      barbers: MASTER_BARBERS,
+      courses: INITIAL_COURSES,
+      galleryItems: INITIAL_GALLERY,
+      vipConfig: INITIAL_VIP_CONFIG,
+      pixConfig,
+      rewards: REWARDS_CATALOG,
+      specialties,
+    };
+    latestScheduleRef.current = {
+      baseTimeSlots: DEFAULT_BASE_TIME_SLOTS,
+      blockedSlots: INITIAL_BLOCKED_SLOTS,
+      bookedSlotKeys: cloudBookedSlotKeys,
+    };
     if (isBootstrappedAdminEmail(auth.currentUser?.email)) {
-      savePublicCatalogToCloud({
-        atelierConfig: INITIAL_ATELIER_CONFIG,
-        services: SERVICES_CATALOG,
-        barbers: MASTER_BARBERS,
-        courses: INITIAL_COURSES,
-        galleryItems: INITIAL_GALLERY,
-        vipConfig: INITIAL_VIP_CONFIG,
-        pixConfig,
-        rewards: REWARDS_CATALOG,
-        specialties,
-      }).catch(() => {});
-      savePublicScheduleToCloud({
-        baseTimeSlots: DEFAULT_BASE_TIME_SLOTS,
-        blockedSlots: INITIAL_BLOCKED_SLOTS,
-        bookedSlotKeys: cloudBookedSlotKeys,
-      }).catch(() => {});
+      handleForceSyncAllToCloud().catch(() => {});
     }
     try {
       localStorage.removeItem('imperial_services');
@@ -1479,6 +1546,9 @@ export default function App() {
           isCloudAdminConnected={Boolean(
             firebaseUser && firebaseUser.emailVerified && isBootstrappedAdminEmail(firebaseUser.email)
           )}
+          cloudSyncStatus={cloudSyncStatus}
+          cloudSyncError={cloudSyncError}
+          onForceSyncAllToCloud={handleForceSyncAllToCloud}
         />
         <SharePhonesModal
           isOpen={isShareModalOpen}
@@ -1842,7 +1912,9 @@ export default function App() {
                           </span>
                           <span className="text-white/20">·</span>
                           <span className="text-[11px] text-[#9CA3AF] font-mono">
-                            {atelierConfig.establishedYear || 'Desde 2018'}
+                            {!atelierConfig.establishedYear || atelierConfig.establishedYear === '@imperador.corte11'
+                              ? 'Desde 2012'
+                              : atelierConfig.establishedYear.replace(/2018/g, '2012')}
                           </span>
                           {currentUser && (
                             <span className="text-[10px] font-bold text-[#86efac] bg-[#142318] border border-[#25D366]/30 px-2 py-0.5 rounded-full flex items-center gap-1">
@@ -1896,11 +1968,16 @@ export default function App() {
                             <Clock className="w-4 h-4 text-[#F59E0B]" />
                             {atelierConfig.amenity1 || 'Pontualidade britânica'}
                           </span>
-                          <span>·</span>
-                          <span className="flex items-center gap-1.5">
-                            <Wine className="w-4 h-4 text-[#F59E0B]" />
-                            {atelierConfig.amenity2 || 'Whisky & espresso cortesia'}
-                          </span>
+                          {atelierConfig.amenity2 &&
+                            !/whisk|whysk|espresso|single malt/i.test(atelierConfig.amenity2) && (
+                              <>
+                                <span>·</span>
+                                <span className="flex items-center gap-1.5">
+                                  <MapPin className="w-4 h-4 text-[#F59E0B]" />
+                                  {atelierConfig.amenity2}
+                                </span>
+                              </>
+                            )}
                           <span>·</span>
                           <span className="flex items-center gap-1.5">
                             <Award className="w-4 h-4 text-[#F59E0B]" />
@@ -1913,7 +1990,7 @@ export default function App() {
                       <div className="relative z-10 bg-[#151719]/95 backdrop-blur-md border border-white/[0.08] rounded-2xl p-4 sm:p-5 shadow-2xl flex flex-col gap-3 w-full lg:w-auto lg:min-w-[290px]">
                         <div className="flex items-center justify-between border-b border-white/[0.06] pb-3">
                           <span className="text-xs font-bold text-[#F3F4F6] uppercase tracking-wider">
-                            Status do Atelier
+                            Status da Barbearia
                           </span>
                           <span className="text-[10px] font-bold uppercase text-[#F59E0B] bg-[#F59E0B]/10 px-2 py-0.5 rounded-full border border-[#F59E0B]/20">
                             {atelierConfig.statusText || 'Atendimento Aberto'}

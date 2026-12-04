@@ -1,12 +1,11 @@
 import React, { useState } from 'react';
 import { Crown, Scissors, ShieldCheck, X, Check, ArrowRight, Lock, Phone, Mail, User, Sparkles, Eye, EyeOff, Smartphone } from 'lucide-react';
-import { doc, getDoc } from 'firebase/firestore';
 import { Barber, ClientUser, AuthModalMode } from '../types';
 import { MASTER_BARBERS } from '../data/barberData';
 import { phonesMatch } from '../utils/vipValidation';
 import { formatBrazilPhone } from '../utils/formatters';
-import { db, signInWithEmail, signInWithGoogle, signOutFirebase } from '../firebase';
-import { isBootstrappedAdminEmail } from '../services/firestoreSync';
+import { signInWithEmail, signInWithGoogle, signOutFirebase } from '../firebase';
+import { findClientCloudProfile, isBootstrappedAdminEmail, upsertClientProfileInCloud } from '../services/firestoreSync';
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -95,31 +94,20 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
   const handleGoogleClientAuth = async () => {
     setErrorMsg(null);
+    setErrorAction(null);
     setGoogleBusy(true);
     try {
       const cred = await signInWithGoogle();
       const fbUser = cred.user;
       const fbEmail = (fbUser.email || '').trim().toLowerCase();
 
-      // Check Firestore profile first
-      const snap = await getDoc(doc(db, 'clients', fbUser.uid));
-      if (snap.exists()) {
-        const d = snap.data();
-        const savedPhone = String(d.phone || '');
-        if (savedPhone.replace(/\D/g, '').length >= 8) {
-          onClientLogin({
-            id: fbUser.uid,
-            name: String(d.name || fbUser.displayName || 'Cliente'),
-            email: String(d.email || fbEmail),
-            phone: savedPhone,
-            memberCode: String(d.memberCode || `IMP-${Math.floor(1000 + Math.random() * 9000)}`),
-            tier: (d.tier as ClientUser['tier']) || 'Cliente Cadastrado',
-            points: Number(d.points || 0),
-            joinedDate: String(d.joinedDate || new Intl.DateTimeFormat('pt-BR', { month: 'long', year: 'numeric' }).format(new Date())),
-          });
-          onClose();
-          return;
-        }
+      // Search Firestore clients/{uid}, ownerUid query, and past appointments before prompting
+      const cloudProfile = await findClientCloudProfile(fbUser.uid, fbEmail, fbUser.displayName);
+      if (cloudProfile) {
+        await upsertClientProfileInCloud(cloudProfile, barbers);
+        onClientLogin(cloudProfile);
+        onClose();
+        return;
       }
 
       // Check already loaded registeredClients by email
@@ -127,12 +115,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         (c) => c.email && fbEmail && c.email.trim().toLowerCase() === fbEmail && c.phone.replace(/\D/g, '').length >= 8
       );
       if (localMatch) {
-        onClientLogin({ ...localMatch, id: fbUser.uid, email: fbEmail });
+        const syncedLocal: ClientUser = { ...localMatch, id: fbUser.uid, email: fbEmail };
+        await upsertClientProfileInCloud(syncedLocal, barbers);
+        onClientLogin(syncedLocal);
         onClose();
         return;
       }
 
-      // Ask only for WhatsApp to complete cloud profile
+      // Ask only once for WhatsApp to complete cloud profile
       setPendingGoogleUser({
         uid: fbUser.uid,
         name: fbUser.displayName || '',
@@ -192,7 +182,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
   };
 
-  const handleClientSubmit = (e: React.FormEvent) => {
+  const handleClientSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
     setErrorAction(null);
@@ -204,19 +194,29 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         setErrorMsg('Informe seu nome e WhatsApp com DDD para concluir seu acesso na nuvem.');
         return;
       }
-      const newGoogleClient: ClientUser = {
-        id: pendingGoogleUser.uid,
-        name: cleanName,
-        email: pendingGoogleUser.email,
-        phone: clientPhone.trim(),
-        memberCode: `IMP-${Math.floor(1000 + Math.random() * 9000)}`,
-        tier: 'Cliente Cadastrado',
-        points: 0,
-        joinedDate: new Intl.DateTimeFormat('pt-BR', { month: 'long', year: 'numeric' }).format(new Date()),
-      };
-      setPendingGoogleUser(null);
-      onClientLogin(newGoogleClient);
-      onClose();
+      setGoogleBusy(true);
+      try {
+        const newGoogleClient: ClientUser = {
+          id: pendingGoogleUser.uid,
+          name: cleanName,
+          email: pendingGoogleUser.email,
+          phone: formatBrazilPhone(clientPhone) || clientPhone.trim(),
+          memberCode: `IMP-${Math.floor(1000 + Math.random() * 9000)}`,
+          tier: 'Cliente Cadastrado',
+          points: 0,
+          joinedDate: new Intl.DateTimeFormat('pt-BR', { month: 'long', year: 'numeric' }).format(new Date()),
+        };
+        const cloudRes = await upsertClientProfileInCloud(newGoogleClient, barbers);
+        if (!cloudRes.ok) {
+          setErrorMsg('Não foi possível salvar seu cadastro na nuvem agora. Verifique sua conexão e tente novamente.');
+          return;
+        }
+        setPendingGoogleUser(null);
+        onClientLogin(newGoogleClient);
+        onClose();
+      } finally {
+        setGoogleBusy(false);
+      }
       return;
     }
 
@@ -288,7 +288,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
       if (!matched) {
         setErrorMsg(
-          'WhatsApp ainda não salvo neste navegador (ex: ao abrir pelo WhatsApp). Use "Continuar com Google" acima ou conclua abaixo informando apenas seu nome.'
+          'Se você já se cadastrou pelo Google em outro celular, toque em "Continuar com Google" acima que seu nome e WhatsApp entram automaticamente. Senão, conclua o cadastro rápido abaixo.'
         );
         setErrorAction('complete-register');
         return;
@@ -596,9 +596,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 </div>
                 <button
                   type="submit"
-                  className="w-full h-11 rounded-lg bg-[#25D366] hover:bg-[#20ba59] text-[#0C0D0E] font-black text-xs uppercase tracking-wider transition-all shadow-md flex items-center justify-center gap-2"
+                  disabled={googleBusy}
+                  className="w-full h-11 rounded-lg bg-[#25D366] hover:bg-[#20ba59] text-[#0C0D0E] font-black text-xs uppercase tracking-wider transition-all shadow-md flex items-center justify-center gap-2 disabled:opacity-60"
                 >
-                  <span>Concluir e Sincronizar</span>
+                  <span>{googleBusy ? 'Salvando na Nuvem...' : 'Concluir e Sincronizar'}</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
               </div>

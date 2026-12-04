@@ -8,8 +8,8 @@ import { VipValidationBadge } from './VipValidationBadge';
 import { PixPaymentCard } from './PixPaymentCard';
 import { PixConfig, DEFAULT_PIX_CONFIG } from '../utils/pix';
 import { QrCode, Smartphone } from 'lucide-react';
-import { doc, getDoc } from 'firebase/firestore';
-import { db, signInWithGoogle } from '../firebase';
+import { signInWithGoogle } from '../firebase';
+import { findClientCloudProfile, upsertClientProfileInCloud } from '../services/firestoreSync';
 
 interface BookingWizardProps {
   preselectedBarberId?: string;
@@ -210,7 +210,6 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   const [clientName, setClientName] = useState(currentUser?.name || '');
   const [clientPhone, setClientPhone] = useState(currentUser?.phone || '');
   const [clientNotes, setClientNotes] = useState('');
-  const [includeWhisky, setIncludeWhisky] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [quickAuthTab, setQuickAuthTab] = useState<'register' | 'login'>('register');
   const [quickPassword, setQuickPassword] = useState('');
@@ -231,30 +230,20 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
       const fbUser = cred.user;
       const fbEmail = (fbUser.email || '').trim().toLowerCase();
 
-      const snap = await getDoc(doc(db, 'clients', fbUser.uid));
-      if (snap.exists()) {
-        const d = snap.data();
-        const savedPhone = String(d.phone || '');
-        if (savedPhone.replace(/\D/g, '').length >= 8) {
-          onQuickClientAuth?.({
-            id: fbUser.uid,
-            name: String(d.name || fbUser.displayName || 'Cliente'),
-            email: String(d.email || fbEmail),
-            phone: savedPhone,
-            memberCode: String(d.memberCode || `IMP-${Math.floor(1000 + Math.random() * 9000)}`),
-            tier: (d.tier as ClientUser['tier']) || 'Cliente Cadastrado',
-            points: Number(d.points || 0),
-            joinedDate: String(d.joinedDate || new Intl.DateTimeFormat('pt-BR', { month: 'long', year: 'numeric' }).format(new Date())),
-          });
-          return;
-        }
+      const cloudProfile = await findClientCloudProfile(fbUser.uid, fbEmail, fbUser.displayName);
+      if (cloudProfile) {
+        await upsertClientProfileInCloud(cloudProfile, barbers);
+        onQuickClientAuth?.(cloudProfile);
+        return;
       }
 
       const localMatch = registeredClients.find(
         (c) => c.email && fbEmail && c.email.trim().toLowerCase() === fbEmail && c.phone.replace(/\D/g, '').length >= 8
       );
       if (localMatch) {
-        onQuickClientAuth?.({ ...localMatch, id: fbUser.uid, email: fbEmail });
+        const syncedLocal: ClientUser = { ...localMatch, id: fbUser.uid, email: fbEmail };
+        await upsertClientProfileInCloud(syncedLocal, barbers);
+        onQuickClientAuth?.(syncedLocal);
         return;
       }
 
@@ -356,7 +345,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
     }
   };
 
-  const handleQuickRegister = () => {
+  const handleQuickRegister = async () => {
     setQuickAuthError(null);
     const cleanName = clientName.trim();
     const cleanPhoneDigits = clientPhone.replace(/\D/g, '');
@@ -367,21 +356,31 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
     }
 
     if (pendingGoogleAuth) {
-      const googleUser: ClientUser = {
-        id: pendingGoogleAuth.uid,
-        name: cleanName,
-        email: pendingGoogleAuth.email,
-        phone: clientPhone.trim(),
-        ...(cleanPass.length >= 4 ? { password: cleanPass } : {}),
-        memberCode: `IMP-${Math.floor(1000 + Math.random() * 9000)}`,
-        tier: 'Cliente Cadastrado',
-        points: 0,
-        joinedDate: new Intl.DateTimeFormat('pt-BR', { month: 'long', year: 'numeric' }).format(new Date()),
-      };
-      setPendingGoogleAuth(null);
-      setQuickPassword('');
-      if (onQuickClientAuth) {
-        onQuickClientAuth(googleUser);
+      setGoogleBusy(true);
+      try {
+        const googleUser: ClientUser = {
+          id: pendingGoogleAuth.uid,
+          name: cleanName,
+          email: pendingGoogleAuth.email,
+          phone: formatBrazilPhone(clientPhone) || clientPhone.trim(),
+          ...(cleanPass.length >= 4 ? { password: cleanPass } : {}),
+          memberCode: `IMP-${Math.floor(1000 + Math.random() * 9000)}`,
+          tier: 'Cliente Cadastrado',
+          points: 0,
+          joinedDate: new Intl.DateTimeFormat('pt-BR', { month: 'long', year: 'numeric' }).format(new Date()),
+        };
+        const cloudRes = await upsertClientProfileInCloud(googleUser, barbers);
+        if (!cloudRes.ok) {
+          setQuickAuthError('Não foi possível salvar seu cadastro na nuvem. Verifique sua conexão e tente novamente.');
+          return;
+        }
+        setPendingGoogleAuth(null);
+        setQuickPassword('');
+        if (onQuickClientAuth) {
+          onQuickClientAuth(googleUser);
+        }
+      } finally {
+        setGoogleBusy(false);
       }
       return;
     }
@@ -514,7 +513,6 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
         clientPhone: resolvedPhone,
         clientNotes:
           clientNotes +
-          (includeWhisky ? ' [Dose de Single Malt no Lounge solicitada]' : '') +
           (isPixPaid && paymentOption !== 'presencial' && !isCoveredByActiveVip
             ? ' [Pix informado pelo cliente — conferir comprovante no banco]'
             : ''),
@@ -1199,21 +1197,6 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                   </div>
                 )}
 
-                {/* Single Malt Whiskey Courtesy check */}
-                <div className="pt-3 border-t border-white/[0.06] flex items-center justify-between">
-                  <label className="flex items-center gap-2 cursor-pointer text-xs text-[#E3E2E3]">
-                    <input
-                      type="checkbox"
-                      checked={includeWhisky}
-                      onChange={(e) => setIncludeWhisky(e.target.checked)}
-                      className="w-4 h-4 rounded border-white/20 accent-[#F59E0B]"
-                    />
-                    <span>Reservar dose cortesia de Single Malt 12 anos no lounge de espera</span>
-                  </label>
-                  <span className="text-[10px] font-bold uppercase text-[#F59E0B] bg-[#F59E0B]/10 px-2 py-0.5 rounded-sm">
-                    Cortesia Atelier
-                  </span>
-                </div>
               </div>
 
               {/* Mandatory Registered Client Gate + Ultra-Fast Inline Registration */}

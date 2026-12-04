@@ -151,11 +151,11 @@ export const SERVICES_CATALOG: Service[] = [
     durationMinutes: 80,
     price: 165.0,
     description: 'A experiência definitiva do cavalheiro. Corte Assinatura, Barba Terapia Tradicional, massagem relaxante na cervical, drink de boas-vindas da nossa carta de single malts e charuto opcional.',
-    shortDesc: 'Corte Assinatura + Barba Terapia + Single Malt de cortesia.',
+    shortDesc: 'Corte Assinatura + Barba Terapia + Massagem Relaxante.',
     popular: true,
     vipOnly: true,
     rituals: [
-      'Boas-vindas no Lounge com dose de Whisky Single Malt 12 anos ou Espresso',
+      'Recepção exclusiva com toalha quente aromática',
       'Corte Assinatura completo com consultoria visagista',
       'Barba Terapia com dupla toalha quente e massagem facial',
       'Esfoliação suave e hidratação com ácido hialurônico masculino',
@@ -278,7 +278,7 @@ export const DEFAULT_VIP_PLANS: VipSubscriptionPlan[] = [
     perks: [
       '1 corte gratuito por semana (até 4 cortes no mês)',
       'Lavagem refrescante e finalização com pomada inclusas',
-      'Café espresso ou água cortesia em todas as visitas',
+      'Atendimento pontual com lavagem refrescante e finalização inclusas',
       'Acúmulo de pontos em serviços extras e produtos'
     ],
     popular: false,
@@ -312,7 +312,7 @@ export const DEFAULT_VIP_PLANS: VipSubscriptionPlan[] = [
     perks: [
       'Cortes ilimitados — quantos cortes quiser na semana',
       'Acabamento ("Pezinho") ilimitado sempre que precisar alinhar',
-      '1 bebida cortesia por visita (Whisky, Cerveja IPA ou Espresso)',
+      'Prioridade máxima de agenda em qualquer dia da semana',
       '20% de desconto em Barba Terapia, tratamentos e pomadas'
     ],
     popular: false,
@@ -358,7 +358,7 @@ export const INITIAL_ATELIER_CONFIG: AtelierConfig = {
   address: 'Rio de Janeiro',
   city: 'Rio de Janeiro - RJ',
   valetParking: false,
-  whiskyLounge: true,
+  whiskyLounge: false,
   hoursWeek: '09:00 - 20:30',
   hoursSaturday: '09:00 - 20:30',
   hoursSunday: '09:00 - 20:30',
@@ -368,7 +368,7 @@ export const INITIAL_ATELIER_CONFIG: AtelierConfig = {
   heroDescription: 'Agende seu horário específico com NEM BARBEIRO de Terça a Domingo, das 09:00 às 20:30, no Rio de Janeiro. Corte na régua, barba alinhada e Clube VIP mensal.',
   badgeText: 'Barbearia IMPERADOR · Rio de Janeiro',
   statusText: 'Terça a Domingo · 09:00 às 20:30',
-  establishedYear: '@imperador.corte11',
+  establishedYear: 'Desde 2012',
   amenity1: 'Horários específicos 09:00 às 20:30',
   amenity2: 'Terça a Domingo · Rio de Janeiro',
   amenity3: 'Clube VIP Bronze, Prata & Ouro'

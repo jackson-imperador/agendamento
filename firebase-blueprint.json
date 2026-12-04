@@ -7,52 +7,52 @@
       "properties": {
         "docType": {
           "type": "string",
-          "enum": ["catalog", "schedule"],
+          "enum": ["catalog", "services", "gallery", "courses", "pix", "schedule"],
           "description": "Storefront document type"
         },
         "atelierConfigJson": {
           "type": "string",
-          "maxLength": 15000,
+          "maxLength": 250000,
           "description": "Serialized non-PII barbershop storefront configuration"
         },
         "servicesJson": {
           "type": "string",
-          "maxLength": 80000,
+          "maxLength": 920000,
           "description": "Serialized barbershop services catalog"
         },
         "barbersPublicJson": {
           "type": "string",
-          "maxLength": 50000,
+          "maxLength": 400000,
           "description": "Serialized public barber showcase cards without private PINs"
         },
         "coursesJson": {
           "type": "string",
-          "maxLength": 40000,
+          "maxLength": 920000,
           "description": "Serialized barber academy courses"
         },
         "galleryItemsJson": {
           "type": "string",
-          "maxLength": 350000,
+          "maxLength": 920000,
           "description": "Serialized gallery showcase items"
         },
         "vipConfigJson": {
           "type": "string",
-          "maxLength": 25000,
+          "maxLength": 50000,
           "description": "Serialized VIP club plans and rules"
         },
         "pixConfigJson": {
           "type": "string",
-          "maxLength": 150000,
+          "maxLength": 500000,
           "description": "Serialized Pix payment settings"
         },
         "rewardsJson": {
           "type": "string",
-          "maxLength": 20000,
+          "maxLength": 50000,
           "description": "Serialized loyalty rewards catalog"
         },
         "specialtiesJson": {
           "type": "string",
-          "maxLength": 5000,
+          "maxLength": 20000,
           "description": "Serialized specialty filter categories"
         },
         "baseTimeSlots": {
@@ -61,7 +61,7 @@
         },
         "blockedSlotsJson": {
           "type": "string",
-          "maxLength": 50000,
+          "maxLength": 200000,
           "description": "Serialized blocked schedule slots"
         },
         "bookedSlotKeys": {

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Scissors, Clock, Sparkles, CheckCircle2, X, GlassWater } from 'lucide-react';
+import { Scissors, Clock, Sparkles, CheckCircle2, X } from 'lucide-react';
 import { SERVICES_CATALOG } from '../data/barberData';
 import { Service } from '../types';
 import { formatCurrencyBRL } from '../utils/formatters';
@@ -275,15 +275,6 @@ export const ServiceDetailModal: React.FC<ServiceDetailModalProps> = ({
                 <span>Atendimento pontual sem fila de espera</span>
               </div>
             </div>
-          </div>
-
-          {/* Atelier Amenities Included */}
-          <div className="p-3 rounded-lg bg-[#121314] border border-white/[0.06] flex items-center justify-between text-xs text-[#9CA3AF]">
-            <div className="flex items-center gap-2">
-              <GlassWater className="w-4 h-4 text-[#F59E0B] shrink-0" />
-              <span className="text-[11px] sm:text-xs">Inclui: Café espresso moído na hora ou dose de Whisky Single Malt</span>
-            </div>
-            <span className="text-[#F59E0B] font-bold text-[9px] uppercase shrink-0">Cortesia</span>
           </div>
 
           {/* CTA */}

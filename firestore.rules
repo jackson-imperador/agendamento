@@ -73,19 +73,19 @@ service cloud.firestore {
           'serverUpdatedAt'
         ])
         && data.docType is string
-        && data.docType in ['catalog', 'schedule']
+        && data.docType in ['catalog', 'services', 'gallery', 'courses', 'pix', 'schedule']
         && data.serverUpdatedAt is timestamp
-        && (!('atelierConfigJson' in data) || (data.atelierConfigJson is string && data.atelierConfigJson.size() <= 15000))
-        && (!('servicesJson' in data) || (data.servicesJson is string && data.servicesJson.size() <= 80000))
-        && (!('barbersPublicJson' in data) || (data.barbersPublicJson is string && data.barbersPublicJson.size() <= 50000))
-        && (!('coursesJson' in data) || (data.coursesJson is string && data.coursesJson.size() <= 40000))
-        && (!('galleryItemsJson' in data) || (data.galleryItemsJson is string && data.galleryItemsJson.size() <= 350000))
-        && (!('vipConfigJson' in data) || (data.vipConfigJson is string && data.vipConfigJson.size() <= 25000))
-        && (!('pixConfigJson' in data) || (data.pixConfigJson is string && data.pixConfigJson.size() <= 150000))
-        && (!('rewardsJson' in data) || (data.rewardsJson is string && data.rewardsJson.size() <= 20000))
-        && (!('specialtiesJson' in data) || (data.specialtiesJson is string && data.specialtiesJson.size() <= 5000))
+        && (!('atelierConfigJson' in data) || (data.atelierConfigJson is string && data.atelierConfigJson.size() <= 250000))
+        && (!('servicesJson' in data) || (data.servicesJson is string && data.servicesJson.size() <= 920000))
+        && (!('barbersPublicJson' in data) || (data.barbersPublicJson is string && data.barbersPublicJson.size() <= 400000))
+        && (!('coursesJson' in data) || (data.coursesJson is string && data.coursesJson.size() <= 920000))
+        && (!('galleryItemsJson' in data) || (data.galleryItemsJson is string && data.galleryItemsJson.size() <= 920000))
+        && (!('vipConfigJson' in data) || (data.vipConfigJson is string && data.vipConfigJson.size() <= 50000))
+        && (!('pixConfigJson' in data) || (data.pixConfigJson is string && data.pixConfigJson.size() <= 500000))
+        && (!('rewardsJson' in data) || (data.rewardsJson is string && data.rewardsJson.size() <= 50000))
+        && (!('specialtiesJson' in data) || (data.specialtiesJson is string && data.specialtiesJson.size() <= 20000))
         && (!('baseTimeSlots' in data) || isValidBoundedStringList(data.baseTimeSlots, 60))
-        && (!('blockedSlotsJson' in data) || (data.blockedSlotsJson is string && data.blockedSlotsJson.size() <= 50000))
+        && (!('blockedSlotsJson' in data) || (data.blockedSlotsJson is string && data.blockedSlotsJson.size() <= 200000))
         && (!('bookedSlotKeys' in data) || isValidBoundedStringList(data.bookedSlotKeys, 1000));
     }
 
@@ -409,16 +409,16 @@ service cloud.firestore {
     }
 
     match /public_storefront/{docId} {
-      allow get: if isValidId(docId) && docId in ['catalog', 'schedule'];
+      allow get: if isValidId(docId) && docId in ['catalog', 'services', 'gallery', 'courses', 'pix', 'schedule'];
       allow list: if false;
       allow create: if isAdmin()
         && isValidId(docId)
-        && docId in ['catalog', 'schedule']
+        && docId in ['catalog', 'services', 'gallery', 'courses', 'pix', 'schedule']
         && isValidPublicStorefrontDoc(incoming())
         && incoming().serverUpdatedAt == request.time;
       allow update: if isVerifiedUser()
         && isValidId(docId)
-        && docId in ['catalog', 'schedule']
+        && docId in ['catalog', 'services', 'gallery', 'courses', 'pix', 'schedule']
         && isValidPublicStorefrontDoc(incoming())
         && incoming().docType == existing().docType
         && incoming().serverUpdatedAt == request.time

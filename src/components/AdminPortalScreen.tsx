@@ -106,6 +106,9 @@ interface AdminPortalScreenProps {
   }) => void;
   onOpenSharePhones?: () => void;
   isCloudAdminConnected?: boolean;
+  cloudSyncStatus?: 'idle' | 'saving' | 'saved' | 'error';
+  cloudSyncError?: string | null;
+  onForceSyncAllToCloud?: () => Promise<void> | void;
 }
 
 const HERO_PRESETS = [
@@ -125,8 +128,8 @@ const HERO_PRESETS = [
     url: 'https://images.unsplash.com/photo-1621605815971-fbc98d665033?auto=format&fit=crop&w=1600&q=80'
   },
   {
-    name: 'Lounge Whisky & Barbearia',
-    desc: 'Bancada de carvalho, navalhas alemãs e taças de cristal',
+    name: 'Lounge Clássico & Barbearia',
+    desc: 'Bancada de carvalho, navalhas alemãs e iluminação de destaque',
     url: 'https://images.unsplash.com/photo-1599351431202-1e0f0137899a?auto=format&fit=crop&w=1600&q=80'
   },
   {
@@ -172,7 +175,10 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
   registeredClients = [],
   onSendClientPhoto,
   onOpenSharePhones,
-  isCloudAdminConnected = false
+  isCloudAdminConnected = false,
+  cloudSyncStatus = 'idle',
+  cloudSyncError = null,
+  onForceSyncAllToCloud
 }) => {
   const [activeTab, setActiveTab] = useState<string>(initialTab);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -300,24 +306,26 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
     notify('Configurações do WhatsApp salvas com sucesso!');
   };
 
-  // Image upload helper
+  // Image upload helper (bounded <= 46KB for fast mobile load and reliable Firestore sync)
   const handleImageFileUpload = async (
     e: React.ChangeEvent<HTMLInputElement>,
     onSuccess: (dataUrl: string) => void
   ) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
 
-    if (file.size > 10 * 1024 * 1024) {
-      notify('A imagem é muito grande. Escolha uma foto de até 10MB.');
+    if (file.size > 15 * 1024 * 1024) {
+      notify('A imagem é muito grande. Escolha uma foto de até 15MB.');
       return;
     }
 
     try {
       const compressed = await compressImageFileToDataUrl(file, {
-        maxWidth: 800,
-        maxHeight: 800,
+        maxWidth: 640,
+        maxHeight: 640,
         quality: 0.72,
+        maxDataUrlLength: 46000,
       });
       onSuccess(compressed);
     } catch {
@@ -325,113 +333,60 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
     }
   };
 
-  // Dedicated QR Code image upload with automatic optimization (canvas resize & compress)
-  const handleQrImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  // Dedicated QR Code image upload with automatic optimization
+  const handleQrImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
 
-    if (file.size > 10 * 1024 * 1024) {
-      notify('A imagem é muito grande. Escolha uma foto de até 10MB.');
+    if (file.size > 15 * 1024 * 1024) {
+      notify('A imagem é muito grande. Escolha uma foto de até 15MB.');
       return;
     }
 
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const src = event.target?.result as string;
-      if (!src) return;
-
-      const img = new Image();
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        let width = img.width;
-        let height = img.height;
-        const maxDimension = 640;
-
-        if (width > maxDimension || height > maxDimension) {
-          if (width > height) {
-            height = Math.round((height * maxDimension) / width);
-            width = maxDimension;
-          } else {
-            width = Math.round((width * maxDimension) / height);
-            height = maxDimension;
-          }
-        }
-
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(img, 0, 0, width, height);
-          const compressed = canvas.toDataURL('image/jpeg', 0.88);
-          setLocalPixConfig((prev) => ({
-            ...prev,
-            customQrImageUrl: compressed,
-            useCustomImage: true
-          }));
-          notify('Foto do seu QR Code oficial carregada! Clique em "Salvar Configuração Pix".');
-        } else {
-          setLocalPixConfig((prev) => ({
-            ...prev,
-            customQrImageUrl: src,
-            useCustomImage: true
-          }));
-          notify('Foto do seu QR Code oficial carregada!');
-        }
-      };
-      img.src = src;
-    };
-    reader.readAsDataURL(file);
+    try {
+      const compressed = await compressImageFileToDataUrl(file, {
+        maxWidth: 600,
+        maxHeight: 600,
+        quality: 0.78,
+        maxDataUrlLength: 85000,
+      });
+      setLocalPixConfig((prev) => ({
+        ...prev,
+        customQrImageUrl: compressed,
+        useCustomImage: true
+      }));
+      notify('Foto do seu QR Code oficial carregada! Clique em "Salvar Configuração Pix".');
+    } catch {
+      notify('Erro ao processar a foto do QR Code.');
+    }
   };
 
   // --- GALLERY / PORTFOLIO ACTIONS ---
-  const handleGalleryImageUpload = (
+  const handleGalleryImageUpload = async (
     e: React.ChangeEvent<HTMLInputElement>,
     onSuccess: (dataUrl: string) => void
   ) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
 
-    if (file.size > 10 * 1024 * 1024) {
-      notify('A imagem é muito grande. Escolha uma foto de até 10MB.');
+    if (file.size > 15 * 1024 * 1024) {
+      notify('A imagem é muito grande. Escolha uma foto de até 15MB.');
       return;
     }
 
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const src = event.target?.result as string;
-      if (!src) return;
-
-      const img = new Image();
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        let width = img.width;
-        let height = img.height;
-        const maxDimension = 1000;
-
-        if (width > maxDimension || height > maxDimension) {
-          if (width > height) {
-            height = Math.round((height * maxDimension) / width);
-            width = maxDimension;
-          } else {
-            width = Math.round((width * maxDimension) / height);
-            height = maxDimension;
-          }
-        }
-
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(img, 0, 0, width, height);
-          onSuccess(canvas.toDataURL('image/jpeg', 0.84));
-        } else {
-          onSuccess(src);
-        }
-      };
-      img.src = src;
-    };
-    reader.readAsDataURL(file);
-    e.target.value = '';
+    try {
+      const compressed = await compressImageFileToDataUrl(file, {
+        maxWidth: 640,
+        maxHeight: 640,
+        quality: 0.72,
+        maxDataUrlLength: 46000,
+      });
+      onSuccess(compressed);
+    } catch {
+      notify('Erro ao processar a foto da galeria.');
+    }
   };
 
   const handleOpenGalleryEditor = (item: GalleryItem) => {
@@ -992,7 +947,14 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
 
             {/* Mobile Exit Button right in top row for 1-tap thumb access */}
             <button
-              onClick={onExitAdmin}
+              onClick={() => {
+                onUpdateServices(localServices);
+                onUpdateGallery(localGallery);
+                onUpdateCourses(localCourses);
+                onUpdateBarbers(localBarbers);
+                onUpdateAtelierConfig(localConfig);
+                onExitAdmin();
+              }}
               className="sm:hidden h-8 px-3 rounded-lg bg-[#F59E0B] hover:bg-[#D97706] text-[#0C0D0E] font-black text-[11px] uppercase tracking-wider flex items-center gap-1.5 shadow-md shrink-0 active:scale-95"
             >
               <Eye className="w-3.5 h-3.5" />
@@ -1002,7 +964,7 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
 
           {/* Quick Actions (Desktop + Tablet + Mobile Strip) */}
           <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-between sm:justify-end pt-1 sm:pt-0 border-t sm:border-t-0 border-white/[0.06]">
-            {!isCloudAdminConnected && (
+            {!isCloudAdminConnected ? (
               <button
                 type="button"
                 onClick={async () => {
@@ -1018,6 +980,38 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                 <Sparkles className="w-3.5 h-3.5 text-[#D97706]" />
                 <span>Conectar Nuvem Google</span>
               </button>
+            ) : (
+              onForceSyncAllToCloud && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    onUpdateServices(localServices);
+                    onUpdateGallery(localGallery);
+                    onUpdateCourses(localCourses);
+                    onUpdateBarbers(localBarbers);
+                    onUpdateAtelierConfig(localConfig);
+                    await onForceSyncAllToCloud();
+                    notify('Tudo publicado na nuvem para todos os clientes!');
+                  }}
+                  className={`h-8 sm:h-9 px-2.5 rounded-lg text-[10px] sm:text-[11px] font-bold flex items-center gap-1.5 border transition-all ${
+                    cloudSyncStatus === 'error'
+                      ? 'bg-[#2A1715] border-[#ffb4ab]/50 text-[#ffb4ab]'
+                      : cloudSyncStatus === 'saving'
+                      ? 'bg-[#1D2125] border-[#F59E0B]/40 text-[#FBBF24]'
+                      : 'bg-[#111913] border-[#25D366]/40 text-[#86efac] hover:bg-[#162519]'
+                  }`}
+                  title={cloudSyncError || 'Publicar alterações na nuvem para todos os aparelhos'}
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {cloudSyncStatus === 'saving'
+                      ? 'Salvando Nuvem...'
+                      : cloudSyncStatus === 'error'
+                      ? 'Erro Nuvem — Toque p/ Reenviar'
+                      : 'Nuvem Sincronizada · Reenviar'}
+                  </span>
+                </button>
+              )
             )}
 
             {onOpenSharePhones && (
@@ -1058,7 +1052,14 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
             </button>
 
             <button
-              onClick={onExitAdmin}
+              onClick={() => {
+                onUpdateServices(localServices);
+                onUpdateGallery(localGallery);
+                onUpdateCourses(localCourses);
+                onUpdateBarbers(localBarbers);
+                onUpdateAtelierConfig(localConfig);
+                onExitAdmin();
+              }}
               className="hidden sm:flex h-9 px-4 rounded-lg bg-[#F59E0B] hover:bg-[#D97706] text-[#0C0D0E] font-black text-xs uppercase tracking-wider items-center gap-2 shadow-lg transition-all"
             >
               <Eye className="w-4 h-4" />
@@ -1511,7 +1512,7 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                       <input
                         type="text"
                         required
-                        placeholder="Ex: Dose de Single Malt 12 Anos"
+                        placeholder="Ex: Ritual Completo com Toalha Quente"
                         value={newReward.title}
                         onChange={(e) => setNewReward({ ...newReward, title: e.target.value })}
                         className="w-full h-9 px-3 bg-[#0C0D0E] border border-white/10 rounded-lg text-[#F3F4F6] text-xs font-bold focus:border-[#F59E0B] focus:outline-none"
@@ -2423,8 +2424,12 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                                     className="hidden"
                                     onChange={(e) =>
                                       handleImageFileUpload(e, (dataUrl) => {
-                                        handleServiceChange(svc.id, 'imageUrl', dataUrl);
-                                        notify('Foto do serviço atualizada!');
+                                        const updated = localServices.map((s) =>
+                                          s.id === svc.id ? { ...s, imageUrl: dataUrl } : s
+                                        );
+                                        setLocalServices(updated);
+                                        onUpdateServices(updated);
+                                        notify('Foto do serviço atualizada e salva na nuvem!');
                                       })
                                     }
                                   />
@@ -2678,8 +2683,12 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                                     className="hidden"
                                     onChange={(e) =>
                                       handleImageFileUpload(e, (dataUrl) => {
-                                        handleCourseChange(course.id, 'imageUrl', dataUrl);
-                                        notify('Foto do curso atualizada!');
+                                        const updated = localCourses.map((c) =>
+                                          c.id === course.id ? { ...c, imageUrl: dataUrl } : c
+                                        );
+                                        setLocalCourses(updated);
+                                        onUpdateCourses(updated);
+                                        notify('Foto do curso atualizada e salva na nuvem!');
                                       })
                                     }
                                   />
@@ -2942,8 +2951,10 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                     accept="image/*"
                     onChange={(e) =>
                       handleImageFileUpload(e, (dataUrl) => {
-                        setLocalConfig({ ...localConfig, heroImageUrl: dataUrl });
-                        notify('Foto carregada do dispositivo! Clique em "Salvar".');
+                        const updatedCfg = { ...localConfig, heroImageUrl: dataUrl };
+                        setLocalConfig(updatedCfg);
+                        onUpdateAtelierConfig(updatedCfg);
+                        notify('Foto da entrada salva na nuvem!');
                       })
                     }
                     className="hidden"
@@ -3068,6 +3079,19 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                   value={localConfig.heroDescription}
                   onChange={(e) => setLocalConfig({ ...localConfig, heroDescription: e.target.value })}
                   className="w-full p-2.5 bg-[#151719] border border-white/10 rounded-lg text-[#F3F4F6] text-xs focus:border-[#F59E0B] focus:outline-none resize-none leading-relaxed"
+                />
+              </div>
+
+              <div>
+                <label className="text-[10px] font-bold uppercase text-[#9CA3AF] block mb-1">
+                  Ano de Início / Slogan no Topo da Home (Ex: Desde 2012)
+                </label>
+                <input
+                  type="text"
+                  value={localConfig.establishedYear || 'Desde 2012'}
+                  onChange={(e) => setLocalConfig({ ...localConfig, establishedYear: e.target.value })}
+                  placeholder="Desde 2012"
+                  className="w-full h-9 px-3 bg-[#151719] border border-white/10 rounded-lg text-[#F3F4F6] text-xs focus:border-[#F59E0B] focus:outline-none"
                 />
               </div>
 
@@ -3487,8 +3511,12 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                               className="hidden"
                               onChange={(e) =>
                                 handleGalleryImageUpload(e, (url) => {
-                                  handleGalleryFieldChange(editingItem.id, 'imageUrl', url);
-                                  notify('Foto principal carregada!');
+                                  const updated = localGallery.map((g) =>
+                                    g.id === editingItem.id ? { ...g, imageUrl: url } : g
+                                  );
+                                  setLocalGallery(updated);
+                                  onUpdateGallery(updated);
+                                  notify('Foto principal salva na nuvem!');
                                 })
                               }
                             />
@@ -3542,8 +3570,12 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                                 className="hidden"
                                 onChange={(e) =>
                                   handleGalleryImageUpload(e, (url) => {
-                                    handleGalleryFieldChange(editingItem.id, 'beforeImageUrl', url);
-                                    notify('Foto Antes carregada! Comparador ativado.');
+                                    const updated = localGallery.map((g) =>
+                                      g.id === editingItem.id ? { ...g, beforeImageUrl: url } : g
+                                    );
+                                    setLocalGallery(updated);
+                                    onUpdateGallery(updated);
+                                    notify('Foto Antes salva na nuvem!');
                                   })
                                 }
                               />
@@ -4164,8 +4196,12 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                                   className="hidden"
                                   onChange={(e) =>
                                     handleImageFileUpload(e, (dataUrl) => {
-                                      handleBarberChange(b.id, 'photoUrl', dataUrl);
-                                      notify('Foto atualizada!');
+                                      const updated = localBarbers.map((barberItem) =>
+                                        barberItem.id === b.id ? { ...barberItem, photoUrl: dataUrl } : barberItem
+                                      );
+                                      setLocalBarbers(updated);
+                                      onUpdateBarbers(updated);
+                                      notify('Foto do barbeiro salva na nuvem!');
                                     })
                                   }
                                 />

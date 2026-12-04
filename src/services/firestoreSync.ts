@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   onSnapshot,
   query,
   serverTimestamp,
@@ -73,6 +74,11 @@ export interface PublicSchedulePayload {
   bookedSlotKeys?: string[];
 }
 
+export interface CloudSaveResult {
+  ok: boolean;
+  error?: string;
+}
+
 function stripUndefined<T extends Record<string, unknown>>(obj: T): Partial<T> {
   const result: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(obj)) {
@@ -105,23 +111,47 @@ export function subscribePublicStorefront(callbacks: {
   onCatalog: (payload: PublicCatalogPayload) => void;
   onSchedule: (payload: PublicSchedulePayload) => void;
 }): Unsubscribe {
-  const catalogRef = doc(db, 'public_storefront', 'catalog');
-  const scheduleRef = doc(db, 'public_storefront', 'schedule');
+  const hasDedicated = {
+    services: false,
+    gallery: false,
+    courses: false,
+    pix: false,
+  };
 
   const unsubCatalog = onSnapshot(
-    catalogRef,
+    doc(db, 'public_storefront', 'catalog'),
     (snap) => {
       if (!snap.exists()) return;
       const data = snap.data();
       const parsed: PublicCatalogPayload = {};
       try {
-        if (typeof data.atelierConfigJson === 'string') parsed.atelierConfig = JSON.parse(data.atelierConfigJson);
-        if (typeof data.servicesJson === 'string') parsed.services = JSON.parse(data.servicesJson);
-        if (typeof data.barbersPublicJson === 'string') parsed.barbersPublic = JSON.parse(data.barbersPublicJson);
-        if (typeof data.coursesJson === 'string') parsed.courses = JSON.parse(data.coursesJson);
-        if (typeof data.galleryItemsJson === 'string') parsed.galleryItems = JSON.parse(data.galleryItemsJson);
+        if (typeof data.atelierConfigJson === 'string') {
+          const cfg = JSON.parse(data.atelierConfigJson);
+          if (cfg && typeof cfg === 'object' && Object.keys(cfg).length > 0) {
+            parsed.atelierConfig = cfg;
+          }
+        }
+        if (!hasDedicated.services && typeof data.servicesJson === 'string') {
+          const svcs = JSON.parse(data.servicesJson);
+          if (Array.isArray(svcs) && svcs.length > 0) parsed.services = svcs;
+        }
+        if (typeof data.barbersPublicJson === 'string') {
+          const barbersList = JSON.parse(data.barbersPublicJson);
+          if (Array.isArray(barbersList) && barbersList.length > 0) parsed.barbersPublic = barbersList;
+        }
+        if (!hasDedicated.courses && typeof data.coursesJson === 'string') {
+          parsed.courses = JSON.parse(data.coursesJson);
+        }
+        if (!hasDedicated.gallery && typeof data.galleryItemsJson === 'string') {
+          parsed.galleryItems = JSON.parse(data.galleryItemsJson);
+        }
         if (typeof data.vipConfigJson === 'string') parsed.vipConfig = JSON.parse(data.vipConfigJson);
-        if (typeof data.pixConfigJson === 'string') parsed.pixConfig = JSON.parse(data.pixConfigJson);
+        if (!hasDedicated.pix && typeof data.pixConfigJson === 'string') {
+          const pix = JSON.parse(data.pixConfigJson);
+          if (pix && typeof pix === 'object' && Object.keys(pix).length > 0) {
+            parsed.pixConfig = pix;
+          }
+        }
         if (typeof data.rewardsJson === 'string') parsed.rewards = JSON.parse(data.rewardsJson);
         if (typeof data.specialtiesJson === 'string') parsed.specialties = JSON.parse(data.specialtiesJson);
       } catch (e) {
@@ -134,8 +164,96 @@ export function subscribePublicStorefront(callbacks: {
     }
   );
 
+  const unsubServices = onSnapshot(
+    doc(db, 'public_storefront', 'services'),
+    (snap) => {
+      if (!snap.exists()) return;
+      const data = snap.data();
+      if (typeof data.servicesJson === 'string') {
+        try {
+          const svcs = JSON.parse(data.servicesJson);
+          if (Array.isArray(svcs)) {
+            hasDedicated.services = true;
+            callbacks.onCatalog({ services: svcs });
+          }
+        } catch (e) {
+          console.warn('Error parsing public services JSON:', e);
+        }
+      }
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.GET, 'public_storefront/services');
+    }
+  );
+
+  const unsubGallery = onSnapshot(
+    doc(db, 'public_storefront', 'gallery'),
+    (snap) => {
+      if (!snap.exists()) return;
+      const data = snap.data();
+      if (typeof data.galleryItemsJson === 'string') {
+        try {
+          const gallery = JSON.parse(data.galleryItemsJson);
+          if (Array.isArray(gallery)) {
+            hasDedicated.gallery = true;
+            callbacks.onCatalog({ galleryItems: gallery });
+          }
+        } catch (e) {
+          console.warn('Error parsing public gallery JSON:', e);
+        }
+      }
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.GET, 'public_storefront/gallery');
+    }
+  );
+
+  const unsubCourses = onSnapshot(
+    doc(db, 'public_storefront', 'courses'),
+    (snap) => {
+      if (!snap.exists()) return;
+      const data = snap.data();
+      if (typeof data.coursesJson === 'string') {
+        try {
+          const courses = JSON.parse(data.coursesJson);
+          if (Array.isArray(courses)) {
+            hasDedicated.courses = true;
+            callbacks.onCatalog({ courses });
+          }
+        } catch (e) {
+          console.warn('Error parsing public courses JSON:', e);
+        }
+      }
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.GET, 'public_storefront/courses');
+    }
+  );
+
+  const unsubPix = onSnapshot(
+    doc(db, 'public_storefront', 'pix'),
+    (snap) => {
+      if (!snap.exists()) return;
+      const data = snap.data();
+      if (typeof data.pixConfigJson === 'string') {
+        try {
+          const pixConfig = JSON.parse(data.pixConfigJson);
+          if (pixConfig && typeof pixConfig === 'object') {
+            hasDedicated.pix = true;
+            callbacks.onCatalog({ pixConfig });
+          }
+        } catch (e) {
+          console.warn('Error parsing public pix JSON:', e);
+        }
+      }
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.GET, 'public_storefront/pix');
+    }
+  );
+
   const unsubSchedule = onSnapshot(
-    scheduleRef,
+    doc(db, 'public_storefront', 'schedule'),
     (snap) => {
       if (!snap.exists()) return;
       const data = snap.data();
@@ -162,22 +280,152 @@ export function subscribePublicStorefront(callbacks: {
 
   return () => {
     unsubCatalog();
+    unsubServices();
+    unsubGallery();
+    unsubCourses();
+    unsubPix();
     unsubSchedule();
   };
 }
 
+export async function savePublicServicesToCloud(services: Service[]): Promise<CloudSaveResult> {
+  if (!auth.currentUser || !isBootstrappedAdminEmail(auth.currentUser.email)) {
+    return { ok: false, error: 'Conecte sua conta Google de proprietário para salvar serviços na nuvem.' };
+  }
+
+  const serialized = JSON.stringify(services);
+  if (serialized.length > 910000) {
+    return {
+      ok: false,
+      error: 'As fotos dos serviços ultrapassaram o limite máximo na nuvem. Reduza ou substitua as imagens maiores.',
+    };
+  }
+
+  try {
+    await setDoc(
+      doc(db, 'public_storefront', 'services'),
+      {
+        docType: 'services',
+        servicesJson: serialized,
+        serverUpdatedAt: serverTimestamp(),
+      },
+      { merge: false }
+    );
+    return { ok: true };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn('Erro ao salvar serviços na nuvem:', error);
+    return { ok: false, error: message };
+  }
+}
+
+export async function savePublicGalleryToCloud(galleryItems: GalleryItem[]): Promise<CloudSaveResult> {
+  if (!auth.currentUser || !isBootstrappedAdminEmail(auth.currentUser.email)) {
+    return { ok: false, error: 'Conecte sua conta Google de proprietário para salvar a galeria na nuvem.' };
+  }
+
+  const serialized = JSON.stringify(galleryItems);
+  if (serialized.length > 910000) {
+    return {
+      ok: false,
+      error: 'A galeria atingiu o limite máximo de tamanho. Remova fotos antigas para adicionar novas.',
+    };
+  }
+
+  try {
+    await setDoc(
+      doc(db, 'public_storefront', 'gallery'),
+      {
+        docType: 'gallery',
+        galleryItemsJson: serialized,
+        serverUpdatedAt: serverTimestamp(),
+      },
+      { merge: false }
+    );
+    return { ok: true };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn('Erro ao salvar galeria na nuvem:', error);
+    return { ok: false, error: message };
+  }
+}
+
+export async function savePublicCoursesToCloud(courses: Course[]): Promise<CloudSaveResult> {
+  if (!auth.currentUser || !isBootstrappedAdminEmail(auth.currentUser.email)) {
+    return { ok: false, error: 'Conecte sua conta Google de proprietário para salvar cursos na nuvem.' };
+  }
+
+  const serialized = JSON.stringify(courses);
+  if (serialized.length > 910000) {
+    return {
+      ok: false,
+      error: 'Os cursos com fotos ultrapassaram o limite máximo na nuvem.',
+    };
+  }
+
+  try {
+    await setDoc(
+      doc(db, 'public_storefront', 'courses'),
+      {
+        docType: 'courses',
+        coursesJson: serialized,
+        serverUpdatedAt: serverTimestamp(),
+      },
+      { merge: false }
+    );
+    return { ok: true };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn('Erro ao salvar cursos na nuvem:', error);
+    return { ok: false, error: message };
+  }
+}
+
+export async function savePublicPixToCloud(pixConfig: PixConfig): Promise<CloudSaveResult> {
+  if (!auth.currentUser || !isBootstrappedAdminEmail(auth.currentUser.email)) {
+    return { ok: false, error: 'Conecte sua conta Google de proprietário para salvar o Pix na nuvem.' };
+  }
+
+  const serialized = JSON.stringify(pixConfig);
+  if (serialized.length > 490000) {
+    return {
+      ok: false,
+      error: 'A imagem do QR Code Pix está muito pesada. Escolha uma imagem menor.',
+    };
+  }
+
+  try {
+    await setDoc(
+      doc(db, 'public_storefront', 'pix'),
+      {
+        docType: 'pix',
+        pixConfigJson: serialized,
+        serverUpdatedAt: serverTimestamp(),
+      },
+      { merge: false }
+    );
+    return { ok: true };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn('Erro ao salvar Pix na nuvem:', error);
+    return { ok: false, error: message };
+  }
+}
+
 export async function savePublicCatalogToCloud(params: {
   atelierConfig: AtelierConfig;
-  services: Service[];
+  services?: Service[];
   barbers: Barber[];
-  courses: Course[];
-  galleryItems: GalleryItem[];
+  courses?: Course[];
+  galleryItems?: GalleryItem[];
   vipConfig: VipClubConfig;
-  pixConfig: PixConfig;
+  pixConfig?: PixConfig;
   rewards: Reward[];
   specialties: SpecialtyCategory[];
-}): Promise<void> {
-  if (!auth.currentUser || !isBootstrappedAdminEmail(auth.currentUser.email)) return;
+}): Promise<CloudSaveResult> {
+  if (!auth.currentUser || !isBootstrappedAdminEmail(auth.currentUser.email)) {
+    return { ok: false, error: 'Conecte sua conta Google de proprietário para salvar alterações na nuvem.' };
+  }
 
   const publicBarbers = params.barbers.map(
     ({ pin: _pin, email: _email, ...rest }) => rest
@@ -185,22 +433,21 @@ export async function savePublicCatalogToCloud(params: {
 
   const payload = {
     docType: 'catalog',
-    atelierConfigJson: safeTruncatedJson(params.atelierConfig, 14500, '{}'),
-    servicesJson: safeTruncatedJson(params.services, 79000, '[]'),
-    barbersPublicJson: safeTruncatedJson(publicBarbers, 49000, '[]'),
-    coursesJson: safeTruncatedJson(params.courses, 39000, '[]'),
-    galleryItemsJson: safeTruncatedJson(params.galleryItems, 340000, '[]'),
-    vipConfigJson: safeTruncatedJson(params.vipConfig, 24000, '{}'),
-    pixConfigJson: safeTruncatedJson(params.pixConfig, 145000, '{}'),
-    rewardsJson: safeTruncatedJson(params.rewards, 19000, '[]'),
-    specialtiesJson: safeTruncatedJson(params.specialties, 4800, '[]'),
+    atelierConfigJson: safeTruncatedJson(params.atelierConfig, 245000, '{}'),
+    barbersPublicJson: safeTruncatedJson(publicBarbers, 395000, '[]'),
+    vipConfigJson: safeTruncatedJson(params.vipConfig, 48000, '{}'),
+    rewardsJson: safeTruncatedJson(params.rewards, 48000, '[]'),
+    specialtiesJson: safeTruncatedJson(params.specialties, 19000, '[]'),
     serverUpdatedAt: serverTimestamp(),
   };
 
   try {
     await setDoc(doc(db, 'public_storefront', 'catalog'), payload, { merge: false });
+    return { ok: true };
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, 'public_storefront/catalog');
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn('Erro ao salvar catálogo na nuvem:', error);
+    return { ok: false, error: message };
   }
 }
 
@@ -208,21 +455,26 @@ export async function savePublicScheduleToCloud(params: {
   baseTimeSlots: string[];
   blockedSlots: BlockedSlot[];
   bookedSlotKeys: string[];
-}): Promise<void> {
-  if (!auth.currentUser || !isBootstrappedAdminEmail(auth.currentUser.email)) return;
+}): Promise<CloudSaveResult> {
+  if (!auth.currentUser || !isBootstrappedAdminEmail(auth.currentUser.email)) {
+    return { ok: false, error: 'Conecte sua conta Google de proprietário para salvar a agenda na nuvem.' };
+  }
 
   const payload = {
     docType: 'schedule',
     baseTimeSlots: params.baseTimeSlots.slice(0, 60),
-    blockedSlotsJson: safeTruncatedJson(params.blockedSlots, 49000, '[]'),
+    blockedSlotsJson: safeTruncatedJson(params.blockedSlots, 195000, '[]'),
     bookedSlotKeys: params.bookedSlotKeys.slice(0, 1000),
     serverUpdatedAt: serverTimestamp(),
   };
 
   try {
     await setDoc(doc(db, 'public_storefront', 'schedule'), payload, { merge: false });
+    return { ok: true };
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, 'public_storefront/schedule');
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn('Erro ao salvar agenda na nuvem:', error);
+    return { ok: false, error: message };
   }
 }
 
@@ -256,17 +508,97 @@ export async function updateBookedSlotInCloud(
   }
 }
 
+/**
+ * Looks up a Google-authenticated user's cloud profile across:
+ * 1) clients/{uid}
+ * 2) clients where ownerUid == uid
+ * 3) appointments where ownerUid == uid (recovers saved phone & name from earlier bookings)
+ */
+export async function findClientCloudProfile(
+  uid: string,
+  email?: string | null,
+  fallbackName?: string | null
+): Promise<ClientUser | null> {
+  if (!uid) return null;
+  const normalizedEmail = (email || '').trim().toLowerCase();
+
+  try {
+    // 1. Direct UID document
+    const directSnap = await getDoc(doc(db, 'clients', uid));
+    if (directSnap.exists()) {
+      const mapped = mapDocToClientUser(directSnap.data(), directSnap.id);
+      if (mapped.phone.replace(/\D/g, '').length >= 8) {
+        return mapped;
+      }
+    }
+
+    // 2. Any client profile belonging to this ownerUid
+    const byOwnerSnap = await getDocs(
+      query(collection(db, 'clients'), where('ownerUid', '==', uid))
+    );
+    for (const d of byOwnerSnap.docs) {
+      const mapped = mapDocToClientUser(d.data(), uid);
+      if (mapped.phone.replace(/\D/g, '').length >= 8) {
+        return mapped;
+      }
+    }
+
+    // 3. If admin/bootstrapped owner, also check by email in clients collection
+    if (normalizedEmail && isBootstrappedAdminEmail(normalizedEmail)) {
+      const allClientsSnap = await getDocs(query(collection(db, 'clients'), where('email', '==', normalizedEmail)));
+      for (const d of allClientsSnap.docs) {
+        const mapped = mapDocToClientUser(d.data(), uid);
+        if (mapped.phone.replace(/\D/g, '').length >= 8) {
+          return mapped;
+        }
+      }
+    }
+
+    // 4. Fallback: recover phone & name from any previous appointment owned by uid
+    const apptSnap = await getDocs(
+      query(collection(db, 'appointments'), where('ownerUid', '==', uid))
+    );
+    for (const d of apptSnap.docs) {
+      const data = d.data();
+      const phone = String(data.clientPhone || '');
+      const name = String(data.clientName || fallbackName || '');
+      if (phone.replace(/\D/g, '').length >= 8 && name.trim().length >= 2) {
+        return {
+          id: uid,
+          name: name.trim(),
+          email: normalizedEmail,
+          phone,
+          memberCode: `IMP-${Math.floor(1000 + Math.random() * 9000)}`,
+          tier: 'Cliente Cadastrado',
+          points: 0,
+          joinedDate: new Intl.DateTimeFormat('pt-BR', { month: 'long', year: 'numeric' }).format(new Date()),
+        };
+      }
+    }
+  } catch (err) {
+    console.warn('Aviso ao buscar perfil na nuvem:', err);
+  }
+
+  return null;
+}
+
 export async function upsertClientProfileInCloud(
   user: ClientUser,
   barbers: Barber[]
-): Promise<void> {
+): Promise<CloudSaveResult> {
   const uid = auth.currentUser?.uid;
-  if (!uid || !auth.currentUser?.emailVerified) return;
+  if (!uid || !auth.currentUser?.emailVerified) {
+    return { ok: false, error: 'Sessão Google não verificada para salvar perfil na nuvem.' };
+  }
 
-  const isAdmin = isBootstrappedAdminEmail(auth.currentUser.email);
-  const targetId = isAdmin ? sanitizeFirestoreId(user.id || uid) : uid;
+  // Always anchor the authenticated user's profile at clients/{uid} so any device finds it cleanly
+  const targetId = uid;
   const clientRef = doc(db, 'clients', targetId);
   const staffEmails = getShopStaffEmails(barbers);
+  const cleanName = (user.name || auth.currentUser.displayName || 'Cliente').trim().slice(0, 120);
+  const safeName = cleanName.length >= 2 ? cleanName : 'Cliente';
+  const cleanPhone = (user.phone || '').trim().slice(0, 40);
+  const cleanEmail = (user.email || auth.currentUser.email || '').trim().toLowerCase().slice(0, 180);
 
   try {
     const existingSnap = await getDoc(clientRef);
@@ -274,27 +606,30 @@ export async function upsertClientProfileInCloud(
       await setDoc(clientRef, {
         id: targetId,
         ownerUid: targetId,
-        name: (user.name || 'Cliente').trim().slice(0, 120),
-        email: (user.email || auth.currentUser.email || '').trim().slice(0, 180),
-        phone: (user.phone || '').trim().slice(0, 40),
+        name: safeName,
+        email: cleanEmail,
+        phone: cleanPhone,
         memberCode: (user.memberCode || `IMP-${Math.floor(1000 + Math.random() * 9000)}`).slice(0, 32),
-        tier: isAdmin ? user.tier : 'Cliente Cadastrado',
-        points: isAdmin ? Math.max(0, Math.round(user.points || 0)) : 0,
-        joinedDate: (user.joinedDate || new Date().toLocaleDateString('pt-BR')).slice(0, 40),
+        tier: isBootstrappedAdminEmail(auth.currentUser.email) ? user.tier : 'Cliente Cadastrado',
+        points: isBootstrappedAdminEmail(auth.currentUser.email) ? Math.max(0, Math.round(user.points || 0)) : 0,
+        joinedDate: (user.joinedDate || new Intl.DateTimeFormat('pt-BR', { month: 'long', year: 'numeric' }).format(new Date())).slice(0, 40),
         staffEmails,
         serverCreatedAt: serverTimestamp(),
         serverUpdatedAt: serverTimestamp(),
       });
     } else {
       await updateDoc(clientRef, {
-        name: (user.name || existingSnap.data().name || 'Cliente').trim().slice(0, 120),
-        phone: (user.phone || existingSnap.data().phone || '').trim().slice(0, 40),
-        email: (user.email || existingSnap.data().email || '').trim().slice(0, 180),
+        name: (safeName || existingSnap.data().name || 'Cliente').trim().slice(0, 120),
+        phone: (cleanPhone || existingSnap.data().phone || '').trim().slice(0, 40),
+        email: (cleanEmail || existingSnap.data().email || '').trim().slice(0, 180),
         serverUpdatedAt: serverTimestamp(),
       });
     }
+    return { ok: true };
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `clients/${targetId}`);
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn('Erro ao salvar perfil do cliente na nuvem:', error);
+    return { ok: false, error: message };
   }
 }
 
@@ -612,8 +947,25 @@ export function subscribeAuthenticatedUserData(params: {
   const isAdmin = isBootstrappedAdminEmail(normalizedEmail);
   const unsubs: Unsubscribe[] = [];
 
+  // Always hydrate own client profile so returning Google users (including owner/barbers) never lose phone/name on a new device
+  unsubs.push(
+    onSnapshot(
+      doc(db, 'clients', params.uid),
+      (snap) => {
+        if (snap.exists()) {
+          const mapped = mapDocToClientUser(snap.data(), snap.id);
+          if (mapped.phone.replace(/\D/g, '').length >= 8) {
+            params.onOwnClientProfile(mapped);
+            return;
+          }
+        }
+        params.onOwnClientProfile(null);
+      },
+      (error) => handleFirestoreError(error, OperationType.GET, `clients/${params.uid}`)
+    )
+  );
+
   if (isAdmin || params.isStaffOrAdmin) {
-    // Staff / Admin sees authorized shop records
     const clientsQ = isAdmin
       ? query(collection(db, 'clients'))
       : query(collection(db, 'clients'), where('staffEmails', 'array-contains', normalizedEmail));
@@ -757,17 +1109,6 @@ export function subscribeAuthenticatedUserData(params: {
       )
     );
   } else {
-    // Client mode: strict ownerUid scoped queries matching security rules
-    unsubs.push(
-      onSnapshot(
-        doc(db, 'clients', params.uid),
-        (snap) => {
-          params.onOwnClientProfile(snap.exists() ? mapDocToClientUser(snap.data(), snap.id) : null);
-        },
-        (error) => handleFirestoreError(error, OperationType.GET, `clients/${params.uid}`)
-      )
-    );
-
     const apptsQ = query(collection(db, 'appointments'), where('ownerUid', '==', params.uid));
     unsubs.push(
       onSnapshot(
