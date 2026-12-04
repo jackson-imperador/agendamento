@@ -78,8 +78,14 @@ END:VCALENDAR`;
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="relative w-full max-w-lg max-h-[92vh] overflow-y-auto overflow-x-hidden scrollbar-none rounded-2xl bg-[#151719]/95 border border-[#F59E0B]/30 shadow-[0_20px_50px_rgba(0,0,0,0.9)]">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-200"
+      style={{
+        paddingTop: 'max(0.75rem, env(safe-area-inset-top))',
+        paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))',
+      }}
+    >
+      <div className="relative w-full max-w-lg max-h-full overflow-y-auto overflow-x-hidden scrollbar-none rounded-2xl bg-[#151719]/95 border border-[#F59E0B]/30 shadow-[0_20px_50px_rgba(0,0,0,0.9)]">
         {/* Amber Luminous Backlight Glow */}
         <div className="absolute top-0 right-0 w-80 h-80 bg-[radial-gradient(ellipse_at_top_right,rgba(245,158,11,0.18),transparent_70%)] pointer-events-none" />
 

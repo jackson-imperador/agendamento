@@ -46,7 +46,10 @@ export const Header: React.FC<HeaderProps> = ({
   const restWords = words.slice(1).join(' ') || 'IMPERADOR';
 
   return (
-    <header className="sticky top-0 z-50 w-full max-w-full overflow-x-clip bg-[#0C0D0E]/95 backdrop-blur-md border-b border-white/[0.08] transition-colors shadow-lg">
+    <header
+      className="sticky top-0 z-50 w-full max-w-full overflow-x-clip bg-[#0C0D0E]/95 backdrop-blur-md border-b border-white/[0.08] transition-colors shadow-lg"
+      style={{ paddingTop: 'env(safe-area-inset-top)' }}
+    >
       <div className="max-w-7xl mx-auto px-2.5 sm:px-6 py-2 sm:py-3 flex items-center justify-between gap-1.5 sm:gap-4 min-w-0">
         {/* Zone 1: Brand wordmark */}
         <div

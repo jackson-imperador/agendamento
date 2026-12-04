@@ -965,7 +965,10 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
       )}
 
       {/* TOP ADMIN CONTROL BAR - RESPONSIVE & MOBILE ERGONOMIC */}
-      <div className="sticky top-0 z-40 bg-[#151719]/95 backdrop-blur-md border-b border-[#F59E0B]/30 px-3 sm:px-6 md:px-8 py-2.5 sm:py-3.5 shadow-xl">
+      <div
+        className="sticky top-0 z-40 bg-[#151719]/95 backdrop-blur-md border-b border-[#F59E0B]/30 px-3 sm:px-6 md:px-8 pb-2.5 sm:pb-3.5 shadow-xl"
+        style={{ paddingTop: 'calc(0.625rem + env(safe-area-inset-top))' }}
+      >
         <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
           <div className="flex items-center justify-between sm:justify-start gap-2.5">
             <div className="flex items-center gap-2.5 min-w-0">

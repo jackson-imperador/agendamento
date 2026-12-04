@@ -39,19 +39,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
   const [isRegisterMode, setIsRegisterMode] = useState<boolean>(initialMode === 'client-register');
 
-  React.useEffect(() => {
-    if (initialMode === 'admin-login') {
-      setActiveTab('admin');
-    } else if (initialMode === 'barber-login') {
-      setActiveTab('barber');
-    } else if (initialMode === 'client-register') {
-      setActiveTab('client');
-      setIsRegisterMode(true);
-    } else {
-      setActiveTab('client');
-      setIsRegisterMode(false);
-    }
-  }, [initialMode, isOpen]);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorAction, setErrorAction] = useState<'complete-register' | 'reset-password' | null>(null);
+  const [googleBusy, setGoogleBusy] = useState<boolean>(false);
+  const [pendingGoogleUser, setPendingGoogleUser] = useState<{
+    uid: string;
+    name: string;
+    email: string;
+  } | null>(null);
 
   // Client Form State
   const [clientName, setClientName] = useState('');
@@ -69,13 +64,21 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [adminUser, setAdminUser] = useState<string>('');
   const [adminPass, setAdminPass] = useState<string>('');
 
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [googleBusy, setGoogleBusy] = useState<boolean>(false);
-  const [pendingGoogleUser, setPendingGoogleUser] = useState<{
-    uid: string;
-    name: string;
-    email: string;
-  } | null>(null);
+  React.useEffect(() => {
+    setErrorMsg(null);
+    setErrorAction(null);
+    if (initialMode === 'admin-login') {
+      setActiveTab('admin');
+    } else if (initialMode === 'barber-login') {
+      setActiveTab('barber');
+    } else if (initialMode === 'client-register') {
+      setActiveTab('client');
+      setIsRegisterMode(true);
+    } else {
+      setActiveTab('client');
+      setIsRegisterMode(false);
+    }
+  }, [initialMode, isOpen]);
 
   if (!isOpen) return null;
 
@@ -192,6 +195,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const handleClientSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    setErrorAction(null);
 
     if (pendingGoogleUser) {
       const cleanName = (clientName || pendingGoogleUser.name).trim();
@@ -218,10 +222,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
     if (isRegisterMode) {
       const cleanName = clientName.trim();
-      const cleanPhoneDigits = clientPhone.replace(/\D/g, '');
+      const rawPhone = clientPhone.trim();
+      const cleanPhoneDigits = rawPhone.replace(/\D/g, '');
       const cleanPass = clientPassword.trim();
-      if (cleanName.length < 2 || cleanPhoneDigits.length < 8) {
-        setErrorMsg('Por favor, informe seu nome completo e um WhatsApp válido com DDD.');
+      if (cleanName.length < 2 || rawPhone.includes('@') || cleanPhoneDigits.length < 8) {
+        setErrorMsg('Por favor, informe seu nome completo e um WhatsApp válido com DDD (somente números).');
         return;
       }
       if (cleanPass.length < 4) {
@@ -229,12 +234,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         return;
       }
 
-      const existingByPhone = registeredClients.find((c) => phonesMatch(c.phone, clientPhone));
+      const existingByPhone = registeredClients.find((c) => phonesMatch(c.phone, rawPhone));
       if (existingByPhone) {
         const updatedExisting: ClientUser = {
           ...existingByPhone,
           name: cleanName,
-          phone: clientPhone.trim(),
+          phone: formatBrazilPhone(rawPhone) || rawPhone,
           email: clientEmail.trim() || existingByPhone.email,
           password: cleanPass
         };
@@ -247,8 +252,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       const newUser: ClientUser = {
         id: `usr-${Date.now()}`,
         name: cleanName,
-        email: clientEmail.trim() || `${cleanName.toLowerCase().replace(/\s+/g, '')}@cliente.com`,
-        phone: clientPhone.trim(),
+        email: clientEmail.trim(),
+        phone: formatBrazilPhone(rawPhone) || rawPhone,
         password: cleanPass,
         memberCode: `IMP-${Math.floor(1000 + Math.random() * 9000)}`,
         tier: 'Cliente Cadastrado',
@@ -259,22 +264,33 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       setClientPassword('');
       onClose();
     } else {
-      const cleanPhone = clientPhone.trim();
-      const cleanEmail = clientEmail.trim().toLowerCase();
+      const rawIdentifier = clientPhone.trim();
+      const isEmailAttempt = rawIdentifier.includes('@');
+      const cleanPhone = isEmailAttempt ? '' : rawIdentifier;
+      const cleanEmail = isEmailAttempt ? rawIdentifier.toLowerCase() : clientEmail.trim().toLowerCase();
       const cleanPass = clientPassword.trim();
+
       if (!cleanPhone && !cleanEmail) {
-        setErrorMsg('Digite seu WhatsApp ou E-mail cadastrado para entrar.');
+        setErrorMsg('Digite seu WhatsApp com DDD ou E-mail cadastrado para entrar.');
+        return;
+      }
+
+      if (cleanPhone && cleanPhone.replace(/\D/g, '').length < 8) {
+        setErrorMsg('Digite o número completo do WhatsApp com DDD (ex: 21 99999-9999).');
         return;
       }
 
       const matched = registeredClients.find(
         (c) =>
           (cleanPhone && phonesMatch(c.phone, cleanPhone)) ||
-          (cleanEmail && c.email.trim().toLowerCase() === cleanEmail)
+          (cleanEmail && c.email && c.email.trim().toLowerCase() === cleanEmail)
       );
 
       if (!matched) {
-        setErrorMsg('Cliente ainda não cadastrado neste aparelho. Use "Continuar com Google" acima ou clique em "Criar Conta".');
+        setErrorMsg(
+          'WhatsApp ainda não salvo neste navegador (ex: ao abrir pelo WhatsApp). Use "Continuar com Google" acima ou conclua abaixo informando apenas seu nome.'
+        );
+        setErrorAction('complete-register');
         return;
       }
 
@@ -284,7 +300,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           return;
         }
         if (cleanPass !== matched.password) {
-          setErrorMsg('Senha incorreta. Confira sua senha e tente novamente.');
+          setErrorMsg('Senha incorreta para este WhatsApp neste navegador.');
+          setErrorAction('reset-password');
           return;
         }
         onClientLogin(matched);
@@ -384,8 +401,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="relative w-full max-w-md max-h-[92dvh] overflow-y-auto scrollbar-none rounded-2xl bg-[#151719] border border-[#F59E0B]/30 shadow-2xl p-3.5 sm:p-6 space-y-3 sm:space-y-4">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-200"
+      style={{
+        paddingTop: 'max(0.75rem, env(safe-area-inset-top))',
+        paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))',
+      }}
+    >
+      <div className="relative w-full max-w-md max-h-full overflow-y-auto scrollbar-none rounded-2xl bg-[#151719] border border-[#F59E0B]/30 shadow-2xl p-3.5 sm:p-6 space-y-3 sm:space-y-4">
         {/* Amber radial glow */}
         <div className="absolute top-0 right-0 w-64 h-64 bg-[radial-gradient(ellipse_at_top_right,rgba(245,158,11,0.15),transparent_70%)] pointer-events-none" />
 
@@ -430,6 +453,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             onClick={() => {
               setActiveTab('client');
               setErrorMsg(null);
+              setErrorAction(null);
             }}
             className={`py-2 rounded-lg flex items-center justify-center gap-1 transition-all ${
               activeTab === 'client'
@@ -446,6 +470,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             onClick={() => {
               setActiveTab('barber');
               setErrorMsg(null);
+              setErrorAction(null);
             }}
             className={`py-2 rounded-lg flex items-center justify-center gap-1 transition-all ${
               activeTab === 'barber'
@@ -462,6 +487,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             onClick={() => {
               setActiveTab('admin');
               setErrorMsg(null);
+              setErrorAction(null);
             }}
             className={`py-2 rounded-lg flex items-center justify-center gap-1 transition-all ${
               activeTab === 'admin'
@@ -475,8 +501,35 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         </div>
 
         {errorMsg && (
-          <div className="p-2.5 rounded-lg bg-[#2A1715] border border-[#ffb4ab]/30 text-[#ffb4ab] text-xs font-bold text-center">
-            {errorMsg}
+          <div className="p-2.5 rounded-lg bg-[#2A1715] border border-[#ffb4ab]/30 text-[#ffb4ab] text-xs font-bold text-center space-y-2">
+            <p>{errorMsg}</p>
+            {activeTab === 'client' && errorAction === 'complete-register' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setIsRegisterMode(true);
+                  setErrorMsg(null);
+                  setErrorAction(null);
+                }}
+                className="w-full py-2 px-3 rounded-lg bg-[#F59E0B] hover:bg-[#D97706] text-[#0C0D0E] font-black text-[11px] uppercase tracking-wider transition-all"
+              >
+                Completar Cadastro Rápido com este Número →
+              </button>
+            )}
+            {activeTab === 'client' && errorAction === 'reset-password' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setIsRegisterMode(true);
+                  setClientPassword('');
+                  setErrorMsg(null);
+                  setErrorAction(null);
+                }}
+                className="w-full py-2 px-3 rounded-lg bg-[#F59E0B]/20 hover:bg-[#F59E0B]/30 border border-[#F59E0B]/50 text-[#FDE68A] font-bold text-[11px] transition-all"
+              >
+                Esqueceu a senha? Criar nova senha para este WhatsApp →
+              </button>
+            )}
           </div>
         )}
 
@@ -494,7 +547,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
         {/* TAB 1: CLIENT LOGIN & REGISTRATION */}
         {activeTab === 'client' && (
-          <form onSubmit={handleClientSubmit} className="space-y-3 text-xs">
+          <form
+            key={pendingGoogleUser ? 'client-google-complete' : isRegisterMode ? 'client-register-form' : 'client-login-form'}
+            onSubmit={handleClientSubmit}
+            className="space-y-3 text-xs"
+          >
             {pendingGoogleUser ? (
               <div className="space-y-3 p-3.5 rounded-xl bg-[#111913] border border-[#25D366]/35">
                 <div className="flex items-center gap-2 text-[#86efac] font-bold">
@@ -509,8 +566,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     Seu Nome Completo *
                   </label>
                   <input
+                    id="client-google-name"
+                    name="name"
                     type="text"
                     required
+                    autoComplete="section-client name"
                     value={clientName}
                     onChange={(e) => setClientName(e.target.value)}
                     className="w-full h-10 px-3 bg-[#0C0D0E] border border-white/10 rounded-lg text-[#F3F4F6] text-xs focus:border-[#F59E0B] focus:outline-none"
@@ -521,9 +581,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     WhatsApp com DDD *
                   </label>
                   <input
+                    id="client-google-whatsapp"
+                    name="tel"
                     type="tel"
+                    inputMode="tel"
                     required
                     autoFocus
+                    autoComplete="section-client tel"
                     placeholder="(21) 99999-9999"
                     value={clientPhone}
                     onChange={(e) => setClientPhone(formatBrazilPhone(e.target.value))}
@@ -546,6 +610,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     onClick={() => {
                       setIsRegisterMode(false);
                       setErrorMsg(null);
+                      setErrorAction(null);
                     }}
                     className={`py-1.5 px-2 rounded-md text-[11px] font-bold transition-all ${
                       !isRegisterMode
@@ -560,6 +625,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     onClick={() => {
                       setIsRegisterMode(true);
                       setErrorMsg(null);
+                      setErrorAction(null);
                     }}
                     className={`py-1.5 px-2 rounded-md text-[11px] font-bold transition-all ${
                       isRegisterMode
@@ -589,14 +655,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
                 {isRegisterMode && (
                   <div>
-                    <label className="text-[10px] font-bold uppercase text-[#9CA3AF] block mb-1">
+                    <label htmlFor="client-register-name" className="text-[10px] font-bold uppercase text-[#9CA3AF] block mb-1">
                       Seu Nome Completo *
                     </label>
                     <div className="relative">
                       <User className="w-4 h-4 absolute left-3 top-3 sm:top-2.5 text-[#9CA3AF]" />
                       <input
+                        id="client-register-name"
+                        name="name"
                         type="text"
                         required
+                        autoComplete="section-client name"
                         placeholder="Ex: João Pedro Silva"
                         value={clientName}
                         onChange={(e) => setClientName(e.target.value)}
@@ -607,34 +676,64 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 )}
 
                 <div>
-                  <label className="text-[10px] font-bold uppercase text-[#9CA3AF] block mb-1">
-                    WhatsApp com DDD *
+                  <label
+                    htmlFor={isRegisterMode ? 'client-register-whatsapp' : 'client-login-whatsapp'}
+                    className="text-[10px] font-bold uppercase text-[#9CA3AF] block mb-1"
+                  >
+                    {isRegisterMode ? 'WhatsApp com DDD *' : 'WhatsApp com DDD (ou E-mail) *'}
                   </label>
                   <div className="relative">
                     <Phone className="w-4 h-4 absolute left-3 top-3 sm:top-2.5 text-[#9CA3AF]" />
                     <input
+                      id={isRegisterMode ? 'client-register-whatsapp' : 'client-login-whatsapp'}
+                      name="username"
                       type="tel"
+                      inputMode="tel"
                       required
+                      autoComplete="section-client username"
                       placeholder="(21) 99999-9999"
                       value={clientPhone}
-                      onChange={(e) => setClientPhone(formatBrazilPhone(e.target.value))}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        if (!isRegisterMode && raw.includes('@')) {
+                          setClientPhone(raw);
+                        } else {
+                          setClientPhone(formatBrazilPhone(raw));
+                        }
+                        if (errorMsg) {
+                          setErrorMsg(null);
+                          setErrorAction(null);
+                        }
+                      }}
                       className="w-full h-11 sm:h-10 pl-9 pr-3 bg-[#0C0D0E] border border-white/10 rounded-lg text-[#F3F4F6] text-base sm:text-xs font-mono focus:border-[#F59E0B] focus:outline-none"
                     />
                   </div>
                 </div>
 
                 <div>
-                  <label className="text-[10px] font-bold uppercase text-[#9CA3AF] block mb-1">
+                  <label
+                    htmlFor={isRegisterMode ? 'client-register-password' : 'client-login-password'}
+                    className="text-[10px] font-bold uppercase text-[#9CA3AF] block mb-1"
+                  >
                     {isRegisterMode ? 'Crie sua Senha de Login (mín. 4 dígitos) *' : 'Senha de Acesso (se já cadastrada)'}
                   </label>
                   <div className="relative">
                     <Lock className="w-4 h-4 absolute left-3 top-3 sm:top-2.5 text-[#9CA3AF]" />
                     <input
+                      id={isRegisterMode ? 'client-register-password' : 'client-login-password'}
+                      name={isRegisterMode ? 'new-password' : 'password'}
                       type={showClientPassword ? 'text' : 'password'}
                       required={isRegisterMode}
+                      autoComplete={isRegisterMode ? 'section-client new-password' : 'section-client current-password'}
                       placeholder={isRegisterMode ? 'Ex: 1234 ou sua senha' : 'Digite sua senha'}
                       value={clientPassword}
-                      onChange={(e) => setClientPassword(e.target.value)}
+                      onChange={(e) => {
+                        setClientPassword(e.target.value);
+                        if (errorMsg) {
+                          setErrorMsg(null);
+                          setErrorAction(null);
+                        }
+                      }}
                       className="w-full h-11 sm:h-10 pl-9 pr-10 bg-[#0C0D0E] border border-white/10 rounded-lg text-[#F3F4F6] text-base sm:text-xs focus:border-[#F59E0B] focus:outline-none"
                     />
                     <button
@@ -648,37 +747,43 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   </div>
                   {!isRegisterMode && (
                     <p className="text-[10px] text-[#9CA3AF] mt-1">
-                      Cadastrou sem senha antes? Entre pelo WhatsApp e defina sua senha no Perfil.
+                      O login com WhatsApp fica salvo neste navegador. Para sincronizar em qualquer celular ou navegador, use <strong className="text-white">Continuar com Google</strong> acima.
                     </p>
                   )}
                 </div>
 
-                {(!isRegisterMode || showOptionalFields) ? (
-                  <div className="space-y-3 pt-0.5">
-                    <div>
-                      <label className="text-[10px] font-bold uppercase text-[#9CA3AF] block mb-1">
-                        E-mail (opcional)
-                      </label>
-                      <div className="relative">
-                        <Mail className="w-4 h-4 absolute left-3 top-3 sm:top-2.5 text-[#9CA3AF]" />
-                        <input
-                          type="email"
-                          placeholder="exemplo@gmail.com"
-                          value={clientEmail}
-                          onChange={(e) => setClientEmail(e.target.value)}
-                          className="w-full h-11 sm:h-9 pl-9 pr-3 bg-[#0C0D0E] border border-white/10 rounded-lg text-[#F3F4F6] text-base sm:text-xs focus:border-[#F59E0B] focus:outline-none"
-                        />
+                {isRegisterMode && (
+                  showOptionalFields ? (
+                    <div className="space-y-3 pt-0.5">
+                      <div>
+                        <label htmlFor="client-register-optional-email" className="text-[10px] font-bold uppercase text-[#9CA3AF] block mb-1">
+                          E-mail de contato (opcional)
+                        </label>
+                        <div className="relative">
+                          <Mail className="w-4 h-4 absolute left-3 top-3 sm:top-2.5 text-[#9CA3AF]" />
+                          <input
+                            id="client-register-optional-email"
+                            name="contact_email"
+                            type="text"
+                            inputMode="email"
+                            autoComplete="off"
+                            placeholder="exemplo@gmail.com"
+                            value={clientEmail}
+                            onChange={(e) => setClientEmail(e.target.value)}
+                            className="w-full h-11 sm:h-9 pl-9 pr-3 bg-[#0C0D0E] border border-white/10 rounded-lg text-[#F3F4F6] text-base sm:text-xs focus:border-[#F59E0B] focus:outline-none"
+                          />
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setShowOptionalFields(true)}
-                    className="text-[11px] text-[#9CA3AF] hover:text-[#F3F4F6] underline block"
-                  >
-                    + Adicionar e-mail (opcional)
-                  </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setShowOptionalFields(true)}
+                      className="text-[11px] text-[#9CA3AF] hover:text-[#F3F4F6] underline block"
+                    >
+                      + Adicionar e-mail (opcional)
+                    </button>
+                  )
                 )}
 
                 {isRegisterMode && (
@@ -699,12 +804,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 <div className="pt-2 text-center space-y-2 border-t border-white/[0.06]">
                   <button
                     type="button"
-                    onClick={() => setIsRegisterMode(!isRegisterMode)}
+                    onClick={() => {
+                      setIsRegisterMode(!isRegisterMode);
+                      setErrorMsg(null);
+                      setErrorAction(null);
+                    }}
                     className="text-xs text-[#FBBF24] hover:underline"
                   >
                     {isRegisterMode
                       ? 'Já tem cadastro? Clique para Fazer Login'
-                      : 'Ainda não é cadastrado? Clique para Criar Conta'}
+                      : 'Ainda não é cadastrado? Clique para Criar Cadastro'}
                   </button>
                 </div>
               </>
@@ -714,7 +823,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
         {/* TAB 2: BARBER LOGIN */}
         {activeTab === 'barber' && (
-          <form onSubmit={handleBarberSubmit} className="space-y-4 text-xs">
+          <form key="barber-login-form" onSubmit={handleBarberSubmit} className="space-y-4 text-xs">
             <button
               type="button"
               disabled={googleBusy}
@@ -758,12 +867,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </div>
 
             <div>
-              <label className="text-[10px] font-bold uppercase text-[#9CA3AF] block mb-1">
+              <label htmlFor="barber-login-pin" className="text-[10px] font-bold uppercase text-[#9CA3AF] block mb-1">
                 Senha / PIN de Acesso do Barbeiro *
               </label>
               <input
+                id="barber-login-pin"
+                name="barber-pin"
                 type="password"
                 required
+                autoComplete="one-time-code"
                 value={barberPin}
                 onChange={(e) => setBarberPin(e.target.value)}
                 placeholder="••••"
@@ -786,7 +898,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
         {/* TAB 3: ADMIN LOGIN */}
         {activeTab === 'admin' && (
-          <form onSubmit={handleAdminSubmit} className="space-y-3.5 text-xs">
+          <form key="admin-login-form" onSubmit={handleAdminSubmit} className="space-y-3.5 text-xs">
             <div className="p-3 rounded-xl bg-[#1D2125] border border-[#F59E0B]/30 text-xs space-y-1">
               <strong className="text-[#FBBF24] flex items-center gap-1.5 text-xs">
                 <Crown className="w-3.5 h-3.5 text-[#F59E0B]" />
@@ -814,13 +926,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </div>
 
             <div className="space-y-1">
-              <label className="text-[10px] font-bold uppercase tracking-wider text-[#9CA3AF] block">
+              <label htmlFor="admin-login-email" className="text-[10px] font-bold uppercase tracking-wider text-[#9CA3AF] block">
                 E-mail do Proprietário
               </label>
               <input
+                id="admin-login-email"
+                name="admin-email"
                 type="email"
                 required
-                autoComplete="email"
+                autoComplete="section-admin email"
                 value={adminUser}
                 onChange={(e) => setAdminUser(e.target.value)}
                 placeholder="seu-email@gmail.com"
@@ -829,13 +943,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </div>
 
             <div className="space-y-1">
-              <label className="text-[10px] font-bold uppercase tracking-wider text-[#9CA3AF] block">
+              <label htmlFor="admin-login-password" className="text-[10px] font-bold uppercase tracking-wider text-[#9CA3AF] block">
                 Senha Privada
               </label>
               <input
+                id="admin-login-password"
+                name="admin-password"
                 type="password"
                 required
-                autoComplete="current-password"
+                autoComplete="section-admin current-password"
                 value={adminPass}
                 onChange={(e) => setAdminPass(e.target.value)}
                 placeholder="••••••••"

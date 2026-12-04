@@ -502,7 +502,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
       : {
           id: `usr-${Date.now()}`,
           name: cleanName,
-          email: `${cleanName.toLowerCase().replace(/\s+/g, '')}@cliente.com`,
+          email: '',
           phone: clientPhone.trim(),
           password: cleanPass,
           memberCode: `IMP-${Math.floor(1000 + Math.random() * 9000)}`,
@@ -1670,11 +1670,14 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                       <div className="space-y-3">
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                           <div>
-                            <label className="text-[11px] font-bold tracking-[0.08em] uppercase text-[#9CA3AF] block mb-1.5">
+                            <label htmlFor="quick-register-name" className="text-[11px] font-bold tracking-[0.08em] uppercase text-[#9CA3AF] block mb-1.5">
                               Nome Completo *
                             </label>
                             <input
+                              id="quick-register-name"
+                              name="name"
                               type="text"
+                              autoComplete="section-client name"
                               value={clientName}
                               onChange={(e) => {
                                 setClientName(e.target.value);
@@ -1686,14 +1689,17 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                           </div>
 
                           <div>
-                            <label className="text-[11px] font-bold tracking-[0.08em] uppercase text-[#9CA3AF] block mb-1.5">
+                            <label htmlFor="quick-register-whatsapp" className="text-[11px] font-bold tracking-[0.08em] uppercase text-[#9CA3AF] block mb-1.5">
                               WhatsApp com DDD *
                             </label>
                             <div className="relative">
                               <Phone className="w-4 h-4 text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2" />
                               <input
+                                id="quick-register-whatsapp"
+                                name="username"
                                 type="tel"
-                                inputMode="numeric"
+                                inputMode="tel"
+                                autoComplete="section-client username"
                                 value={clientPhone}
                                 onChange={(e) => {
                                   setClientPhone(formatBrazilPhone(e.target.value));
@@ -1706,13 +1712,16 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                           </div>
 
                           <div>
-                            <label className="text-[11px] font-bold tracking-[0.08em] uppercase text-[#9CA3AF] block mb-1.5">
+                            <label htmlFor="quick-register-password" className="text-[11px] font-bold tracking-[0.08em] uppercase text-[#9CA3AF] block mb-1.5">
                               Crie sua Senha (mín. 4) *
                             </label>
                             <div className="relative">
                               <Lock className="w-4 h-4 text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2" />
                               <input
+                                id="quick-register-password"
+                                name="new-password"
                                 type={showQuickPassword ? 'text' : 'password'}
+                                autoComplete="section-client new-password"
                                 value={quickPassword}
                                 onChange={(e) => {
                                   setQuickPassword(e.target.value);
@@ -1752,14 +1761,17 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                       <div className="space-y-3">
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           <div>
-                            <label className="text-[11px] font-bold tracking-[0.08em] uppercase text-[#9CA3AF] block mb-1.5">
+                            <label htmlFor="quick-login-whatsapp" className="text-[11px] font-bold tracking-[0.08em] uppercase text-[#9CA3AF] block mb-1.5">
                               Seu WhatsApp Cadastrado *
                             </label>
                             <div className="relative">
                               <Phone className="w-4 h-4 text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2" />
                               <input
+                                id="quick-login-whatsapp"
+                                name="username"
                                 type="tel"
-                                inputMode="numeric"
+                                inputMode="tel"
+                                autoComplete="section-client username"
                                 value={clientPhone}
                                 onChange={(e) => {
                                   setClientPhone(formatBrazilPhone(e.target.value));
@@ -1772,13 +1784,16 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                           </div>
 
                           <div>
-                            <label className="text-[11px] font-bold tracking-[0.08em] uppercase text-[#9CA3AF] block mb-1.5">
+                            <label htmlFor="quick-login-password" className="text-[11px] font-bold tracking-[0.08em] uppercase text-[#9CA3AF] block mb-1.5">
                               Senha de Acesso
                             </label>
                             <div className="relative">
                               <Lock className="w-4 h-4 text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2" />
                               <input
+                                id="quick-login-password"
+                                name="password"
                                 type={showQuickPassword ? 'text' : 'password'}
+                                autoComplete="section-client current-password"
                                 value={quickPassword}
                                 onChange={(e) => {
                                   setQuickPassword(e.target.value);

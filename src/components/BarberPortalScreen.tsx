@@ -231,7 +231,10 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
       )}
 
       {/* TOP BAR / MASTER CONCIERGE HEADER */}
-      <header className="sticky top-0 z-40 bg-[#151719]/95 backdrop-blur-md border-b border-[#F59E0B]/30 px-4 md:px-8 py-3.5 shadow-xl">
+      <header
+        className="sticky top-0 z-40 bg-[#151719]/95 backdrop-blur-md border-b border-[#F59E0B]/30 px-4 md:px-8 pb-3.5 shadow-xl"
+        style={{ paddingTop: 'calc(0.875rem + env(safe-area-inset-top))' }}
+      >
         <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="relative">
