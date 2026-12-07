@@ -765,14 +765,120 @@ export async function markNotificationReadInCloud(notificationId: string): Promi
   }
 }
 
+export async function resolveClientCloudIdentity(params: {
+  phone?: string;
+  name?: string;
+  email?: string;
+  registeredClients?: ClientUser[];
+}): Promise<{ ownerUid?: string; email?: string }> {
+  const cleanPhone = (params.phone || '').replace(/\D/g, '');
+  const phoneSuffix = cleanPhone.length >= 8 ? cleanPhone.slice(-8) : '';
+  const cleanName = (params.name || '').trim().toLowerCase();
+  const cleanEmail = (params.email || '').trim().toLowerCase();
+
+  const matchesPhone = (candidatePhone?: string) => {
+    const d = (candidatePhone || '').replace(/\D/g, '');
+    if (!cleanPhone || !d) return false;
+    if (d === cleanPhone) return true;
+    return phoneSuffix.length >= 8 && d.length >= 8 && d.slice(-8) === phoneSuffix;
+  };
+
+  const isRealFirebaseUid = (id?: string) =>
+    Boolean(id && !id.startsWith('usr-') && !id.startsWith('client-') && !id.startsWith('cust-'));
+
+  // 1. Check already loaded registeredClients prioritizing real Firebase UIDs
+  const list = params.registeredClients || [];
+  const realMatch = list.find(
+    (c) =>
+      isRealFirebaseUid(c.id) &&
+      ((cleanEmail && c.email && c.email.trim().toLowerCase() === cleanEmail) ||
+        matchesPhone(c.phone) ||
+        (!phoneSuffix && cleanName && c.name.trim().toLowerCase() === cleanName))
+  );
+  if (realMatch) {
+    return {
+      ownerUid: realMatch.id,
+      email: (realMatch.email || cleanEmail || '').trim().toLowerCase() || undefined,
+    };
+  }
+
+  // 2. If bootstrapped admin, check Firestore clients & appointments
+  if (auth.currentUser?.emailVerified && isBootstrappedAdminEmail(auth.currentUser.email)) {
+    try {
+      const clientsSnap = await getDocs(collection(db, 'clients'));
+      for (const d of clientsSnap.docs) {
+        const data = d.data();
+        const docEmail = String(data.email || '').trim().toLowerCase();
+        const docPhone = String(data.phone || '');
+        const docName = String(data.name || '').trim().toLowerCase();
+        const docOwnerUid = String(data.ownerUid || d.id);
+        if (
+          (cleanEmail && docEmail === cleanEmail) ||
+          matchesPhone(docPhone) ||
+          (!phoneSuffix && cleanName && docName === cleanName)
+        ) {
+          return {
+            ownerUid: isRealFirebaseUid(docOwnerUid) ? docOwnerUid : d.id,
+            email: docEmail || cleanEmail || undefined,
+          };
+        }
+      }
+
+      const apptsSnap = await getDocs(collection(db, 'appointments'));
+      for (const d of apptsSnap.docs) {
+        const data = d.data();
+        const docPhone = String(data.clientPhone || '');
+        const docName = String(data.clientName || '').trim().toLowerCase();
+        const docOwnerUid = String(data.ownerUid || '');
+        if (
+          isRealFirebaseUid(docOwnerUid) &&
+          (matchesPhone(docPhone) || (!phoneSuffix && cleanName && docName === cleanName))
+        ) {
+          return {
+            ownerUid: docOwnerUid,
+            email: cleanEmail || undefined,
+          };
+        }
+      }
+    } catch (err) {
+      console.warn('Aviso ao localizar UID do cliente na nuvem:', err);
+    }
+  }
+
+  return { email: cleanEmail || undefined };
+}
+
+export async function updateClientTierInCloud(
+  clientId: string,
+  tier: ClientUser['tier']
+): Promise<void> {
+  if (!auth.currentUser || !auth.currentUser.emailVerified) return;
+  if (!clientId || clientId.startsWith('usr-') || clientId.startsWith('client-')) return;
+  const targetId = sanitizeFirestoreId(clientId);
+  try {
+    const ref = doc(db, 'clients', targetId);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return;
+    await updateDoc(ref, {
+      tier,
+      serverUpdatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    console.warn('Aviso ao atualizar tier do cliente na nuvem:', error);
+  }
+}
+
 export async function createVipSubscriberInCloud(
   sub: VipSubscriber,
   barbers: Barber[],
   ownerUidOverride?: string
-): Promise<void> {
+): Promise<CloudSaveResult> {
   const uid = ownerUidOverride || auth.currentUser?.uid;
-  if (!uid || !auth.currentUser?.emailVerified) return;
+  if (!uid || !auth.currentUser?.emailVerified) {
+    return { ok: false, error: 'Sessão não verificada.' };
+  }
   const docId = sanitizeFirestoreId(sub.id);
+  const cleanEmail = (sub.clientEmail || '').trim().toLowerCase().slice(0, 180);
   try {
     await setDoc(
       doc(db, 'vip_subscribers', docId),
@@ -782,33 +888,60 @@ export async function createVipSubscriberInCloud(
         staffEmails: getShopStaffEmails(barbers),
         clientName: sub.clientName.slice(0, 120),
         clientPhone: sub.clientPhone.slice(0, 40),
+        clientEmail: cleanEmail || undefined,
         planId: sub.planId.slice(0, 40),
         status: sub.status,
         startedAt: sub.startedAt.slice(0, 40),
         validUntil: sub.validUntil?.slice(0, 40),
+        paymentMethod: sub.paymentMethod?.slice(0, 40),
         notes: sub.notes?.slice(0, 400),
         serverCreatedAt: serverTimestamp(),
         serverUpdatedAt: serverTimestamp(),
       })
     );
+    return { ok: true };
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `vip_subscribers/${docId}`);
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn(`Erro ao salvar VIP (${docId}) na nuvem:`, error);
+    return { ok: false, error: message };
   }
 }
 
 export async function updateVipSubscriberInCloud(
   subscriberId: string,
   fields: Record<string, unknown>
-): Promise<void> {
-  if (!auth.currentUser || !auth.currentUser.emailVerified) return;
+): Promise<CloudSaveResult> {
+  if (!auth.currentUser || !auth.currentUser.emailVerified) {
+    return { ok: false, error: 'Sessão não verificada.' };
+  }
   const docId = sanitizeFirestoreId(subscriberId);
   try {
     await updateDoc(doc(db, 'vip_subscribers', docId), {
       ...stripUndefined(fields),
       serverUpdatedAt: serverTimestamp(),
     });
+    return { ok: true };
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `vip_subscribers/${docId}`);
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn(`Erro ao atualizar VIP (${docId}) na nuvem:`, error);
+    return { ok: false, error: message };
+  }
+}
+
+export async function deleteVipSubscriberInCloud(
+  subscriberId: string
+): Promise<CloudSaveResult> {
+  if (!auth.currentUser || !auth.currentUser.emailVerified) {
+    return { ok: false, error: 'Sessão não verificada.' };
+  }
+  const docId = sanitizeFirestoreId(subscriberId);
+  try {
+    await deleteDoc(doc(db, 'vip_subscribers', docId));
+    return { ok: true };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn(`Erro ao remover VIP (${docId}) na nuvem:`, error);
+    return { ok: false, error: message };
   }
 }
 
@@ -1008,10 +1141,12 @@ export function subscribeAuthenticatedUserData(params: {
                 id: d.id,
                 clientName: String(data.clientName || ''),
                 clientPhone: String(data.clientPhone || ''),
+                clientEmail: typeof data.clientEmail === 'string' ? data.clientEmail : undefined,
                 planId: String(data.planId || 'bronze'),
                 status: (data.status as VipSubscriber['status']) || 'active',
                 startedAt: String(data.startedAt || ''),
                 validUntil: typeof data.validUntil === 'string' ? data.validUntil : undefined,
+                paymentMethod: typeof data.paymentMethod === 'string' ? data.paymentMethod : undefined,
                 notes: typeof data.notes === 'string' ? data.notes : undefined,
               };
             })
@@ -1122,30 +1257,59 @@ export function subscribeAuthenticatedUserData(params: {
       )
     );
 
+    let vipByOwner: VipSubscriber[] = [];
+    let vipByEmail: VipSubscriber[] = [];
+    const emitMergedClientVips = () => {
+      const mergedMap = new Map<string, VipSubscriber>();
+      for (const s of [...vipByOwner, ...vipByEmail]) {
+        mergedMap.set(s.id, s);
+      }
+      params.onVipSubscribers(Array.from(mergedMap.values()));
+    };
+    const mapVipDoc = (d: { id: string; data: () => Record<string, unknown> }): VipSubscriber => {
+      const data = d.data();
+      return {
+        id: d.id,
+        clientName: String(data.clientName || ''),
+        clientPhone: String(data.clientPhone || ''),
+        clientEmail: typeof data.clientEmail === 'string' ? data.clientEmail : undefined,
+        planId: String(data.planId || 'bronze'),
+        status: (data.status as VipSubscriber['status']) || 'active',
+        startedAt: String(data.startedAt || ''),
+        validUntil: typeof data.validUntil === 'string' ? data.validUntil : undefined,
+        paymentMethod: typeof data.paymentMethod === 'string' ? data.paymentMethod : undefined,
+        notes: typeof data.notes === 'string' ? data.notes : undefined,
+      };
+    };
+
     const vipQ = query(collection(db, 'vip_subscribers'), where('ownerUid', '==', params.uid));
     unsubs.push(
       onSnapshot(
         vipQ,
         (snap) => {
-          params.onVipSubscribers(
-            snap.docs.map((d) => {
-              const data = d.data();
-              return {
-                id: d.id,
-                clientName: String(data.clientName || ''),
-                clientPhone: String(data.clientPhone || ''),
-                planId: String(data.planId || 'bronze'),
-                status: (data.status as VipSubscriber['status']) || 'active',
-                startedAt: String(data.startedAt || ''),
-                validUntil: typeof data.validUntil === 'string' ? data.validUntil : undefined,
-                notes: typeof data.notes === 'string' ? data.notes : undefined,
-              };
-            })
-          );
+          vipByOwner = snap.docs.map((d) => mapVipDoc(d));
+          emitMergedClientVips();
         },
         (error) => handleFirestoreError(error, OperationType.LIST, 'vip_subscribers')
       )
     );
+
+    if (normalizedEmail) {
+      const vipEmailQ = query(
+        collection(db, 'vip_subscribers'),
+        where('clientEmail', '==', normalizedEmail)
+      );
+      unsubs.push(
+        onSnapshot(
+          vipEmailQ,
+          (snap) => {
+            vipByEmail = snap.docs.map((d) => mapVipDoc(d));
+            emitMergedClientVips();
+          },
+          (error) => handleFirestoreError(error, OperationType.LIST, 'vip_subscribers')
+        )
+      );
+    }
 
     const photosQ = query(collection(db, 'client_photos'), where('ownerUid', '==', params.uid));
     unsubs.push(

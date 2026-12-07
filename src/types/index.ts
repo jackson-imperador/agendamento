@@ -151,10 +151,12 @@ export interface VipSubscriber {
   id: string;
   clientName: string;
   clientPhone: string;
+  clientEmail?: string;
   planId: 'bronze' | 'prata' | 'ouro' | string;
   status: 'active' | 'expired' | 'cancelled';
   startedAt: string;
   validUntil?: string;
+  paymentMethod?: 'dinheiro' | 'pix' | 'cartao' | 'cortesia' | string;
   notes?: string;
 }
 

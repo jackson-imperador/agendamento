@@ -24,6 +24,9 @@ import {
   markNotificationReadInCloud,
   createVipSubscriberInCloud,
   updateVipSubscriberInCloud,
+  deleteVipSubscriberInCloud,
+  resolveClientCloudIdentity,
+  updateClientTierInCloud,
   upsertBlockedClientInCloud,
   removeBlockedClientInCloud,
   createClientPhotoInCloud,
@@ -83,7 +86,7 @@ import {
 } from './data/barberData';
 import { DEFAULT_BASE_TIME_SLOTS, playNotificationChime, formatBarberWhatsAppUrl } from './utils/formatters';
 import { DEFAULT_PIX_CONFIG } from './utils/pix';
-import { isRegisteredClientMatch, phonesMatch } from './utils/vipValidation';
+import { findClientVipSubscription, isRegisteredClientMatch, phonesMatch, planIdToClientTier } from './utils/vipValidation';
 import {
   Crown,
   Sparkles,
@@ -797,18 +800,15 @@ export default function App() {
         setVipSubscribers(cloudSubs);
         const curr = currentUserRef.current;
         if (curr) {
-          const activeSub = cloudSubs.find(
-            (s) =>
-              s.status === 'active' &&
-              (phonesMatch(s.clientPhone, curr.phone) ||
-                s.clientName.trim().toLowerCase() === curr.name.trim().toLowerCase())
-          );
+          const activeSub =
+            findClientVipSubscription(curr.name, curr.phone, cloudSubs) ||
+            cloudSubs.find(
+              (s) =>
+                s.status === 'active' &&
+                Boolean(s.clientEmail && curr.email && s.clientEmail.trim().toLowerCase() === curr.email.trim().toLowerCase())
+            );
           const nextTier: ClientUser['tier'] = activeSub
-            ? activeSub.planId === 'ouro'
-              ? 'Clube Black Imperial'
-              : activeSub.planId === 'prata'
-              ? 'Membro Ouro'
-              : 'Membro Prata'
+            ? planIdToClientTier(activeSub.planId)
             : 'Cliente Cadastrado';
           if (curr.tier !== nextTier) {
             setCurrentUser((prev) => (prev ? { ...prev, tier: nextTier } : prev));
@@ -1182,18 +1182,22 @@ export default function App() {
     }
 
     const cleanPhone = (sub.clientPhone || '').replace(/\D/g, '');
-    const filtered = vipSubscribers.filter((existing) => {
+    const removedSubs = vipSubscribers.filter((existing) => {
       const eClean = (existing.clientPhone || '').replace(/\D/g, '');
       const samePhone = Boolean(cleanPhone && eClean && (eClean === cleanPhone || eClean.slice(-8) === cleanPhone.slice(-8)));
-      const sameName = existing.clientName.trim().toLowerCase() === sub.clientName.trim().toLowerCase();
-      return !(samePhone || sameName);
+      const sameName = !cleanPhone && existing.clientName.trim().toLowerCase() === sub.clientName.trim().toLowerCase();
+      return samePhone || sameName;
     });
+    const filtered = vipSubscribers.filter((existing) => !removedSubs.some((r) => r.id === existing.id));
     const created: VipSubscriber = {
       id: `vip-sub-${Date.now()}`,
       startedAt: new Date().toISOString().split('T')[0],
+      clientEmail: sub.clientEmail || currentUser.email,
+      paymentMethod: sub.paymentMethod || 'pix',
       ...sub
     };
     setVipSubscribers([created, ...filtered]);
+    setCurrentUser((prev) => (prev ? { ...prev, tier: planIdToClientTier(created.planId) } : prev));
     if (auth.currentUser?.emailVerified) {
       createVipSubscriberInCloud(created, barbersRef.current, currentUser.id).catch((err) =>
         console.warn('Erro ao salvar assinatura VIP na nuvem:', err)
@@ -1268,33 +1272,110 @@ export default function App() {
   };
 
   const handleSyncVipSubscribersChange = (nextSubs: VipSubscriber[]) => {
-    const prevMap = new Map(vipSubscribersRef.current.map((s) => [s.id, s]));
+    const prevList = vipSubscribersRef.current;
+    const prevMap = new Map(prevList.map((s) => [s.id, s]));
+    const nextMap = new Map(nextSubs.map((s) => [s.id, s]));
     setVipSubscribers(nextSubs);
-    if (!auth.currentUser?.emailVerified) return;
 
-    for (const sub of nextSubs) {
-      const prev = prevMap.get(sub.id);
-      if (!prev) {
-        const matchedClient = registeredClientsRef.current.find(
-          (c) =>
-            phonesMatch(c.phone, sub.clientPhone) ||
-            c.name.trim().toLowerCase() === sub.clientName.trim().toLowerCase()
+    // Immediately reflect tier updates locally for registeredClients & currentUser
+    setRegisteredClients((prev) =>
+      prev.map((c) => {
+        const activeSub =
+          findClientVipSubscription(c.name, c.phone, nextSubs) ||
+          nextSubs.find(
+            (s) =>
+              s.status === 'active' &&
+              Boolean(s.clientEmail && c.email && s.clientEmail.trim().toLowerCase() === c.email.trim().toLowerCase())
+          );
+        const nextTier = activeSub ? planIdToClientTier(activeSub.planId) : 'Cliente Cadastrado';
+        return c.tier !== nextTier ? { ...c, tier: nextTier } : c;
+      })
+    );
+    const curr = currentUserRef.current;
+    if (curr) {
+      const activeForCurr =
+        findClientVipSubscription(curr.name, curr.phone, nextSubs) ||
+        nextSubs.find(
+          (s) =>
+            s.status === 'active' &&
+            Boolean(s.clientEmail && curr.email && s.clientEmail.trim().toLowerCase() === curr.email.trim().toLowerCase())
         );
-        createVipSubscriberInCloud(sub, barbersRef.current, matchedClient?.id).catch((err) =>
-          console.warn('Erro ao criar VIP na nuvem:', err)
-        );
-      } else if (
-        prev.status !== sub.status ||
-        prev.validUntil !== sub.validUntil ||
-        prev.notes !== sub.notes
-      ) {
-        updateVipSubscriberInCloud(sub.id, {
-          status: sub.status,
-          validUntil: sub.validUntil,
-          notes: sub.notes,
-        }).catch((err) => console.warn('Erro ao atualizar VIP na nuvem:', err));
+      const nextCurrTier = activeForCurr ? planIdToClientTier(activeForCurr.planId) : 'Cliente Cadastrado';
+      if (curr.tier !== nextCurrTier) {
+        setCurrentUser((prev) => (prev ? { ...prev, tier: nextCurrTier } : prev));
       }
     }
+
+    if (!auth.currentUser?.emailVerified) return;
+
+    (async () => {
+      // 1. Delete subscribers removed by Admin ("Tirar VIP" or replaced plan)
+      for (const oldSub of prevList) {
+        if (!nextMap.has(oldSub.id)) {
+          await deleteVipSubscriberInCloud(oldSub.id);
+          const stillHasActive = findClientVipSubscription(oldSub.clientName, oldSub.clientPhone, nextSubs);
+          if (!stillHasActive && isBootstrappedAdminEmail(auth.currentUser?.email)) {
+            const identity = await resolveClientCloudIdentity({
+              phone: oldSub.clientPhone,
+              name: oldSub.clientName,
+              email: oldSub.clientEmail,
+              registeredClients: registeredClientsRef.current,
+            });
+            if (identity.ownerUid) {
+              await updateClientTierInCloud(identity.ownerUid, 'Cliente Cadastrado');
+            }
+          }
+        }
+      }
+
+      // 2. Create or update active/modified VIP subscribers in cloud & sync client tier
+      for (const sub of nextSubs) {
+        const prev = prevMap.get(sub.id);
+        const identity = await resolveClientCloudIdentity({
+          phone: sub.clientPhone,
+          name: sub.clientName,
+          email: sub.clientEmail,
+          registeredClients: registeredClientsRef.current,
+        });
+        const resolvedEmail = (sub.clientEmail || identity.email || '').trim().toLowerCase() || undefined;
+        const enrichedSub: VipSubscriber = {
+          ...sub,
+          ...(resolvedEmail ? { clientEmail: resolvedEmail } : {}),
+        };
+
+        if (!prev) {
+          await createVipSubscriberInCloud(enrichedSub, barbersRef.current, identity.ownerUid);
+        } else if (
+          prev.planId !== sub.planId ||
+          prev.status !== sub.status ||
+          prev.validUntil !== sub.validUntil ||
+          prev.notes !== sub.notes ||
+          prev.paymentMethod !== sub.paymentMethod ||
+          prev.clientName !== sub.clientName ||
+          prev.clientPhone !== sub.clientPhone ||
+          prev.clientEmail !== resolvedEmail
+        ) {
+          await updateVipSubscriberInCloud(sub.id, {
+            planId: sub.planId,
+            status: sub.status,
+            validUntil: sub.validUntil,
+            paymentMethod: sub.paymentMethod,
+            notes: sub.notes,
+            clientName: sub.clientName,
+            clientPhone: sub.clientPhone,
+            clientEmail: resolvedEmail,
+            ...(identity.ownerUid && isBootstrappedAdminEmail(auth.currentUser?.email)
+              ? { ownerUid: identity.ownerUid }
+              : {}),
+          });
+        }
+
+        if (identity.ownerUid && isBootstrappedAdminEmail(auth.currentUser?.email)) {
+          const targetTier = sub.status === 'active' ? planIdToClientTier(sub.planId) : 'Cliente Cadastrado';
+          await updateClientTierInCloud(identity.ownerUid, targetTier);
+        }
+      }
+    })().catch((err) => console.warn('Erro ao sincronizar Clube VIP na nuvem:', err));
   };
 
   const handleSendClientPhoto = (photo: {

@@ -314,6 +314,10 @@
           "type": "string",
           "maxLength": 40
         },
+        "clientEmail": {
+          "type": "string",
+          "maxLength": 180
+        },
         "planId": {
           "type": "string",
           "maxLength": 40
@@ -327,6 +331,10 @@
           "maxLength": 40
         },
         "validUntil": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "paymentMethod": {
           "type": "string",
           "maxLength": 40
         },

@@ -49,16 +49,27 @@ export function isRegisteredClientMatch(
   );
 }
 
+export function planIdToClientTier(planId?: string): ClientUser['tier'] {
+  const normalized = (planId || '').trim().toLowerCase();
+  if (normalized === 'ouro') return 'Clube Black Imperial';
+  if (normalized === 'prata') return 'Membro Ouro';
+  if (normalized === 'bronze') return 'Membro Prata';
+  return 'Cliente Cadastrado';
+}
+
 export function findClientVipSubscription(
   clientName: string,
   clientPhone: string,
   vipSubscribers: VipSubscriber[]
 ): VipSubscriber | undefined {
-  return vipSubscribers.find(
-    (sub) =>
-      sub.status === 'active' &&
-      (phonesMatch(sub.clientPhone, clientPhone) || namesMatch(sub.clientName, clientName))
-  );
+  const hasPhone = normalizePhoneDigits(clientPhone).length >= 8;
+  return vipSubscribers.find((sub) => {
+    if (sub.status !== 'active') return false;
+    if (hasPhone && normalizePhoneDigits(sub.clientPhone).length >= 8) {
+      return phonesMatch(sub.clientPhone, clientPhone);
+    }
+    return phonesMatch(sub.clientPhone, clientPhone) || namesMatch(sub.clientName, clientName);
+  });
 }
 
 /**

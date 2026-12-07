@@ -247,10 +247,12 @@ service cloud.firestore {
           'staffEmails',
           'clientName',
           'clientPhone',
+          'clientEmail',
           'planId',
           'status',
           'startedAt',
           'validUntil',
+          'paymentMethod',
           'notes',
           'serverCreatedAt',
           'serverUpdatedAt'
@@ -260,10 +262,12 @@ service cloud.firestore {
         && isValidStaffEmails(data.staffEmails)
         && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 120
         && data.clientPhone is string && data.clientPhone.size() <= 40
+        && (!('clientEmail' in data) || (data.clientEmail is string && data.clientEmail.size() <= 180))
         && data.planId is string && data.planId.size() >= 1 && data.planId.size() <= 40
         && data.status is string && data.status in ['active', 'expired', 'cancelled']
         && data.startedAt is string && data.startedAt.size() <= 40
         && (!('validUntil' in data) || (data.validUntil is string && data.validUntil.size() <= 40))
+        && (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod.size() <= 40))
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 400))
         && data.serverCreatedAt is timestamp
         && data.serverUpdatedAt is timestamp;
@@ -579,12 +583,14 @@ service cloud.firestore {
           isAdmin()
           || existing().ownerUid == request.auth.uid
           || request.auth.token.email.lower() in existing().staffEmails
+          || ('clientEmail' in existing() && existing().clientEmail is string && existing().clientEmail.size() > 0 && existing().clientEmail.lower() == request.auth.token.email.lower())
         );
       allow list: if isVerifiedUser()
         && (
           isBootstrappedAdmin()
           || resource.data.ownerUid == request.auth.uid
           || request.auth.token.email.lower() in resource.data.staffEmails
+          || ('clientEmail' in resource.data && resource.data.clientEmail is string && resource.data.clientEmail.size() > 0 && resource.data.clientEmail.lower() == request.auth.token.email.lower())
         );
       allow create: if isVerifiedUser()
         && isValidId(subscriberId)
@@ -600,7 +606,7 @@ service cloud.firestore {
         && isValidId(subscriberId)
         && isValidVipSubscriber(incoming())
         && incoming().id == existing().id
-        && incoming().ownerUid == existing().ownerUid
+        && (isAdmin() || incoming().ownerUid == existing().ownerUid)
         && incoming().serverCreatedAt == existing().serverCreatedAt
         && incoming().serverUpdatedAt == request.time
         && (

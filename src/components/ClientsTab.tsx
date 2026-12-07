@@ -99,7 +99,7 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
   onSendClientPhoto
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
-  const [filter, setFilter] = useState<'all' | 'active' | 'blocked'>('all');
+  const [filter, setFilter] = useState<'all' | 'vip' | 'active' | 'blocked'>('all');
 
   // Modal states
   const [clientToBlock, setClientToBlock] = useState<{ name: string; phone: string; email?: string } | null>(null);
@@ -110,6 +110,15 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
   const [isManualModalOpen, setIsManualModalOpen] = useState(false);
   const [manualName, setManualName] = useState('');
   const [manualPhone, setManualPhone] = useState('');
+
+  // Manual VIP grant modal state (dinheiro / espécie / pix / cortesia)
+  const [isManualVipModalOpen, setIsManualVipModalOpen] = useState(false);
+  const [manualVipName, setManualVipName] = useState('');
+  const [manualVipPhone, setManualVipPhone] = useState('');
+  const [manualVipEmail, setManualVipEmail] = useState('');
+  const [manualVipPlanId, setManualVipPlanId] = useState<string>(vipPlans[0]?.id || 'bronze');
+  const [manualVipPayment, setManualVipPayment] = useState<'dinheiro' | 'pix' | 'cartao' | 'cortesia'>('dinheiro');
+  const [manualVipNotes, setManualVipNotes] = useState('');
 
   // History modal state
   const [viewingHistoryCustomer, setViewingHistoryCustomer] = useState<CustomerRecord | null>(null);
@@ -220,6 +229,40 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
       }
     });
 
+    // 3b. Incorporate active manual/paid VIP subscribers even if no booking exists yet
+    vipSubscribers.forEach((sub) => {
+      if (sub.status !== 'active') return;
+      const cleanPhone = (sub.clientPhone || '').replace(/\D/g, '') || `name-${sub.clientName.toLowerCase().replace(/\s+/g, '-')}`;
+      let existing = customerMap.get(cleanPhone);
+      if (!existing && cleanPhone.length >= 8) {
+        for (const rec of customerMap.values()) {
+          if (phonesMatch(rec.phone, sub.clientPhone)) {
+            existing = rec;
+            break;
+          }
+        }
+      }
+      if (existing) {
+        if (!existing.email && sub.clientEmail) existing.email = sub.clientEmail;
+      } else {
+        customerMap.set(cleanPhone, {
+          id: `cust-vip-${sub.id}`,
+          name: sub.clientName || 'Cliente VIP',
+          phone: sub.clientPhone || '',
+          cleanPhone,
+          email: sub.clientEmail,
+          points: 0,
+          totalAppointments: 0,
+          completedAppointments: 0,
+          cancelledAppointments: 0,
+          totalSpent: 0,
+          isBlocked: false,
+          history: [],
+          photos: []
+        });
+      }
+    });
+
     // 4. Aggregate service photos from appointment resultPhotos and tagged gallery items
     customerMap.forEach((cust) => {
       const collected: ClientPhotoSummary[] = [];
@@ -256,7 +299,7 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
       if (!a.isBlocked && b.isBlocked) return 1;
       return b.totalAppointments - a.totalAppointments;
     });
-  }, [appointments, blockedClients, registeredClients, galleryItems]);
+  }, [appointments, blockedClients, registeredClients, galleryItems, vipSubscribers]);
 
   // Filtered customers
   const filteredCustomers = useMemo(() => {
@@ -266,21 +309,24 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
       const matchesSearch =
         c.name.toLowerCase().includes(search) ||
         c.phone.includes(search) ||
+        (c.email?.toLowerCase() || '').includes(search) ||
         (c.blockInfo?.reasonDetails?.toLowerCase() || '').includes(search);
 
       if (!matchesSearch) return false;
 
       // Status Filter
+      if (filter === 'vip') return Boolean(findClientVipSubscription(c.name, c.phone, vipSubscribers));
       if (filter === 'active') return !c.isBlocked;
       if (filter === 'blocked') return c.isBlocked;
       return true;
     });
-  }, [customersList, searchTerm, filter]);
+  }, [customersList, searchTerm, filter, vipSubscribers]);
 
   // Statistics
   const totalCount = customersList.length;
   const blockedCount = customersList.filter((c) => c.isBlocked).length;
   const activeCount = totalCount - blockedCount;
+  const vipCount = customersList.filter((c) => Boolean(findClientVipSubscription(c.name, c.phone, vipSubscribers))).length;
   const totalRevenueAll = customersList.reduce((acc, c) => acc + c.totalSpent, 0);
 
   // Handlers
@@ -351,38 +397,84 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
     showToast(`Cliente ${name} foi desbloqueado com sucesso!`);
   };
 
-  const handleAssignVipPlan = (clientName: string, clientPhone: string, planId: string) => {
+  const openManualVipModal = (prefill?: { name?: string; phone?: string; email?: string; planId?: string }) => {
+    setManualVipName(prefill?.name || '');
+    setManualVipPhone(prefill?.phone || '');
+    setManualVipEmail(prefill?.email || '');
+    setManualVipPlanId(prefill?.planId || vipPlans[0]?.id || 'bronze');
+    setManualVipPayment('dinheiro');
+    setManualVipNotes('');
+    setIsManualVipModalOpen(true);
+  };
+
+  const handleAssignVipPlan = (
+    clientName: string,
+    clientPhone: string,
+    planId: string,
+    options?: { email?: string; paymentMethod?: string; notes?: string }
+  ) => {
     if (!onUpdateVipSubscribers) return;
     if (!clientName.trim() || clientPhone.replace(/\D/g, '').length < 8) {
-      showToast('Apenas clientes cadastrados com WhatsApp válido podem receber plano VIP.');
+      showToast('Informe nome e WhatsApp válido com DDD para gerenciar o VIP.');
       return;
     }
     const cleanPhone = (clientPhone || '').replace(/\D/g, '');
+    const cleanEmail = (options?.email || '').trim().toLowerCase();
     const filtered = vipSubscribers.filter((sub) => {
       const subClean = (sub.clientPhone || '').replace(/\D/g, '');
-      const samePhone = Boolean(cleanPhone && subClean && (subClean === cleanPhone || subClean.slice(-8) === cleanPhone.slice(-8)));
-      const sameName = sub.clientName.trim().toLowerCase() === clientName.trim().toLowerCase();
-      return !(samePhone || sameName);
+      const samePhone = Boolean(cleanPhone && subClean && (subClean === cleanPhone || (subClean.length >= 8 && cleanPhone.length >= 8 && subClean.slice(-8) === cleanPhone.slice(-8))));
+      const sameEmail = Boolean(cleanEmail && sub.clientEmail && sub.clientEmail.trim().toLowerCase() === cleanEmail);
+      const sameNameNoPhone = !cleanPhone && sub.clientName.trim().toLowerCase() === clientName.trim().toLowerCase();
+      return !(samePhone || sameEmail || sameNameNoPhone);
     });
 
     if (planId === 'none') {
       onUpdateVipSubscribers(filtered);
-      showToast(`Plano VIP de ${clientName} removido (cliente avulso).`);
+      showToast(`VIP de ${clientName} removido! Cliente voltou para Avulso.`);
       return;
     }
 
     const chosenPlan = vipPlans.find((p) => p.id === planId);
+    const paymentMethod = options?.paymentMethod || 'dinheiro';
+    const paymentLabel =
+      paymentMethod === 'dinheiro'
+        ? 'Pago em espécie (Dinheiro)'
+        : paymentMethod === 'pix'
+        ? 'Pago via Pix'
+        : paymentMethod === 'cartao'
+        ? 'Pago no Cartão'
+        : 'Cortesia / Liberação ADM';
+    const validUntilDate = new Date();
+    validUntilDate.setDate(validUntilDate.getDate() + 30);
+
     const newSub: VipSubscriber = {
       id: `vip-sub-${Date.now()}`,
-      clientName,
-      clientPhone,
+      clientName: clientName.trim(),
+      clientPhone: clientPhone.trim(),
+      ...(cleanEmail ? { clientEmail: cleanEmail } : {}),
       planId,
       status: 'active',
       startedAt: new Date().toISOString().split('T')[0],
-      notes: chosenPlan?.headline || 'Assinatura Mensal VIP Ativa'
+      validUntil: validUntilDate.toISOString().split('T')[0],
+      paymentMethod,
+      notes: (options?.notes || '').trim() || `${paymentLabel} · ${chosenPlan?.headline || 'Assinatura Mensal VIP Ativa'}`
     };
     onUpdateVipSubscribers([newSub, ...filtered]);
-    showToast(`${chosenPlan?.name || `VIP ${planId}`} ativado para ${clientName}!`);
+    showToast(`${chosenPlan?.name || `VIP ${planId}`} liberado para ${clientName}!`);
+  };
+
+  const handleSubmitManualVip = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!manualVipName.trim() || manualVipPhone.replace(/\D/g, '').length < 8) {
+      showToast('Preencha o nome do cliente e um WhatsApp válido com DDD.');
+      return;
+    }
+    handleAssignVipPlan(manualVipName, manualVipPhone, manualVipPlanId, {
+      email: manualVipEmail,
+      paymentMethod: manualVipPayment,
+      notes: manualVipNotes
+    });
+    setIsManualVipModalOpen(false);
   };
 
   const handleUploadClientPhoto = async (cust: CustomerRecord, file: File) => {
@@ -496,17 +588,30 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
           </p>
         </div>
 
-        <button
-          onClick={() => {
-            setBlockReason('falta_pagamento');
-            setBlockDetails('');
-            setIsManualModalOpen(true);
-          }}
-          className="h-10 px-4 rounded-xl bg-red-950/60 hover:bg-red-900/80 text-red-200 border border-red-500/40 text-xs font-bold uppercase tracking-wider flex items-center gap-2 transition-all shadow-md self-start sm:self-auto shrink-0 active:scale-95"
-        >
-          <UserX className="w-4 h-4 text-red-400" />
-          <span>+ Bloquear Contato / Telefone</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto shrink-0">
+          {onUpdateVipSubscribers && userRole === 'admin' && (
+            <button
+              type="button"
+              onClick={() => openManualVipModal()}
+              className="h-10 px-4 rounded-xl bg-[#F59E0B] hover:bg-[#D97706] text-[#0C0D0E] text-xs font-black uppercase tracking-wider flex items-center gap-2 transition-all shadow-md active:scale-95"
+            >
+              <Crown className="w-4 h-4" />
+              <span>+ Liberar VIP (Espécie / Pix)</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setBlockReason('falta_pagamento');
+              setBlockDetails('');
+              setIsManualModalOpen(true);
+            }}
+            className="h-10 px-4 rounded-xl bg-red-950/60 hover:bg-red-900/80 text-red-200 border border-red-500/40 text-xs font-bold uppercase tracking-wider flex items-center gap-2 transition-all shadow-md active:scale-95"
+          >
+            <UserX className="w-4 h-4 text-red-400" />
+            <span>+ Bloquear Contato</span>
+          </button>
+        </div>
       </div>
 
       {/* KPI Stats Strip */}
@@ -582,6 +687,17 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
             }`}
           >
             Todos ({totalCount})
+          </button>
+          <button
+            onClick={() => setFilter('vip')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-1 ${
+              filter === 'vip'
+                ? 'bg-[#F59E0B] text-[#0C0D0E]'
+                : 'bg-[#181a1c] text-[#FBBF24] hover:text-[#F59E0B] border border-[#F59E0B]/25'
+            }`}
+          >
+            <Crown className="w-3 h-3" />
+            <span>VIPs ({vipCount})</span>
           </button>
           <button
             onClick={() => setFilter('active')}
@@ -836,23 +952,58 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
                       </label>
                     )}
 
-                    {onUpdateVipSubscribers && !cust.isBlocked && (
-                      <div className="flex items-center gap-1.5 bg-[#0C0D0E] border border-white/10 rounded-lg px-2.5 h-9">
-                        <Crown className="w-3.5 h-3.5 text-[#F59E0B] shrink-0" />
-                        <select
-                          aria-label={`Plano VIP de ${cust.name}`}
-                          value={activeVipSub?.planId || 'none'}
-                          onChange={(e) => handleAssignVipPlan(cust.name, cust.phone, e.target.value)}
-                          className="bg-transparent text-xs font-bold text-[#F3F4F6] focus:outline-none cursor-pointer"
+                    {onUpdateVipSubscribers && userRole === 'admin' && !cust.isBlocked && (
+                      activeVipSub ? (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <div className="flex items-center gap-1.5 bg-[#0C0D0E] border border-[#F59E0B]/40 rounded-lg px-2.5 h-9">
+                            <Crown className="w-3.5 h-3.5 text-[#F59E0B] shrink-0" />
+                            <select
+                              aria-label={`Plano VIP de ${cust.name}`}
+                              value={activeVipSub.planId}
+                              onChange={(e) =>
+                                handleAssignVipPlan(cust.name, cust.phone, e.target.value, {
+                                  email: cust.email || activeVipSub.clientEmail,
+                                  paymentMethod: activeVipSub.paymentMethod || 'dinheiro',
+                                })
+                              }
+                              className="bg-transparent text-xs font-bold text-[#FBBF24] focus:outline-none cursor-pointer"
+                            >
+                              {vipPlans.map((p) => (
+                                <option key={p.id} value={p.id} className="bg-[#151719] text-[#FBBF24]">
+                                  {p.name}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleAssignVipPlan(cust.name, cust.phone, 'none', {
+                                email: cust.email || activeVipSub.clientEmail,
+                              })
+                            }
+                            className="h-9 px-3 rounded-lg bg-red-950/50 hover:bg-red-900/70 text-red-200 border border-red-500/40 text-xs font-bold flex items-center gap-1.5 transition-colors active:scale-95"
+                          >
+                            <X className="w-3.5 h-3.5 text-red-400" />
+                            <span>Tirar VIP</span>
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openManualVipModal({
+                              name: cust.name,
+                              phone: cust.phone,
+                              email: cust.email,
+                            })
+                          }
+                          className="h-9 px-3 rounded-lg bg-[#F59E0B]/15 hover:bg-[#F59E0B] text-[#FBBF24] hover:text-[#0C0D0E] border border-[#F59E0B]/40 text-xs font-bold flex items-center gap-1.5 transition-all active:scale-95"
                         >
-                          <option value="none" className="bg-[#151719] text-[#9CA3AF]">Avulso (Sem VIP)</option>
-                          {vipPlans.map((p) => (
-                            <option key={p.id} value={p.id} className="bg-[#151719] text-[#FBBF24]">
-                              {p.name}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
+                          <Crown className="w-3.5 h-3.5" />
+                          <span>Liberar VIP</span>
+                        </button>
+                      )
                     )}
 
                     {cust.history.length > 0 && (
@@ -1251,6 +1402,146 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
                 Fechar
               </button>
             </div>
+          </div>
+        </div>
+      )}
+      {/* ========================================================================= */}
+      {/* MODAL: LIBERAR VIP MANUAL (PAGAMENTO EM ESPÉCIE / PIX / CORTESIA)         */}
+      {/* ========================================================================= */}
+      {isManualVipModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200">
+          <div className="relative w-full max-w-lg rounded-2xl bg-[#151719] border border-[#F59E0B]/60 p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-white/[0.08] pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-[#F59E0B]/15 border border-[#F59E0B]/40 flex items-center justify-center text-[#F59E0B]">
+                  <Crown className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-[#F3F4F6]">
+                    Liberar VIP Manualmente
+                  </h3>
+                  <span className="text-xs text-[#9CA3AF]">
+                    Ideal para clientes que pagaram em espécie (dinheiro) ou na maquininha
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsManualVipModalOpen(false)}
+                className="w-8 h-8 rounded-full bg-[#1D2125] text-[#9CA3AF] hover:text-[#F3F4F6] flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitManualVip} className="space-y-3.5 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-[10px] font-bold uppercase text-[#9CA3AF] block mb-1">
+                    Nome do Cliente *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={manualVipName}
+                    onChange={(e) => setManualVipName(e.target.value)}
+                    placeholder="Ex: João Silva"
+                    className="w-full h-10 px-3 bg-[#0C0D0E] border border-white/10 rounded-lg text-[#F3F4F6] text-xs font-bold focus:border-[#F59E0B] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-bold uppercase text-[#9CA3AF] block mb-1">
+                    WhatsApp (Com DDD) *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={manualVipPhone}
+                    onChange={(e) => setManualVipPhone(e.target.value)}
+                    placeholder="(21) 99999-9999"
+                    className="w-full h-10 px-3 bg-[#0C0D0E] border border-white/10 rounded-lg text-[#F3F4F6] text-xs font-mono focus:border-[#F59E0B] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="text-[10px] font-bold uppercase text-[#9CA3AF] block mb-1">
+                  E-mail Google do Cliente (Opcional — garante sincronia instantânea)
+                </label>
+                <input
+                  type="email"
+                  value={manualVipEmail}
+                  onChange={(e) => setManualVipEmail(e.target.value)}
+                  placeholder="cliente@gmail.com"
+                  className="w-full h-10 px-3 bg-[#0C0D0E] border border-white/10 rounded-lg text-[#F3F4F6] text-xs focus:border-[#F59E0B] focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-[10px] font-bold uppercase text-[#F59E0B] block mb-1">
+                    Plano VIP a Liberar *
+                  </label>
+                  <select
+                    value={manualVipPlanId}
+                    onChange={(e) => setManualVipPlanId(e.target.value)}
+                    className="w-full h-10 px-3 bg-[#0C0D0E] border border-[#F59E0B]/40 rounded-lg text-[#FBBF24] text-xs font-bold focus:border-[#F59E0B] focus:outline-none"
+                  >
+                    {vipPlans.map((p) => (
+                      <option key={p.id} value={p.id} className="bg-[#151719]">
+                        {p.name} ({formatCurrencyBRL(p.monthlyPrice)}/mês)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="text-[10px] font-bold uppercase text-[#86efac] block mb-1">
+                    Forma de Pagamento *
+                  </label>
+                  <select
+                    value={manualVipPayment}
+                    onChange={(e) => setManualVipPayment(e.target.value as 'dinheiro' | 'pix' | 'cartao' | 'cortesia')}
+                    className="w-full h-10 px-3 bg-[#0C0D0E] border border-[#25D366]/40 rounded-lg text-[#86efac] text-xs font-bold focus:border-[#25D366] focus:outline-none"
+                  >
+                    <option value="dinheiro" className="bg-[#151719]">Dinheiro (Em Espécie)</option>
+                    <option value="pix" className="bg-[#151719]">Pix Confirmado</option>
+                    <option value="cartao" className="bg-[#151719]">Cartão / Maquininha</option>
+                    <option value="cortesia" className="bg-[#151719]">Cortesia / VIP Manual</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="text-[10px] font-bold uppercase text-[#9CA3AF] block mb-1">
+                  Observação (Opcional)
+                </label>
+                <input
+                  type="text"
+                  value={manualVipNotes}
+                  onChange={(e) => setManualVipNotes(e.target.value)}
+                  placeholder="Ex: Pagou R$ 139,90 em dinheiro na barbearia"
+                  className="w-full h-10 px-3 bg-[#0C0D0E] border border-white/10 rounded-lg text-[#F3F4F6] text-xs focus:border-[#F59E0B] focus:outline-none"
+                />
+              </div>
+
+              <div className="pt-3 border-t border-white/[0.08] flex items-center justify-end gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setIsManualVipModalOpen(false)}
+                  className="px-4 py-2 text-xs text-[#9CA3AF] hover:text-[#F3F4F6]"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2.5 bg-[#F59E0B] hover:bg-[#D97706] text-[#0C0D0E] font-black text-xs uppercase tracking-wider rounded-xl flex items-center gap-1.5 shadow-lg"
+                >
+                  <Crown className="w-4 h-4" />
+                  <span>Liberar VIP Agora</span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
