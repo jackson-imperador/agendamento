@@ -6,7 +6,7 @@ import { formatCurrencyBRL, generateDatesList, computeSlotAvailability, countCli
 import { validateAppointmentVipCoverage, phonesMatch } from '../utils/vipValidation';
 import { VipValidationBadge } from './VipValidationBadge';
 import { PixPaymentCard } from './PixPaymentCard';
-import { PixConfig, DEFAULT_PIX_CONFIG } from '../utils/pix';
+import { PixConfig, DEFAULT_PIX_CONFIG, getSpecialDateFeeForDate } from '../utils/pix';
 import { QrCode, Smartphone } from 'lucide-react';
 import { signInWithGoogle } from '../firebase';
 import { findClientCloudProfile, upsertClientProfileInCloud } from '../services/firestoreSync';
@@ -311,15 +311,40 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   }, [clientName, clientPhone, selectedService.name, selectedDate, vipSubscribers, appointments, vipConfig]);
 
   const isCoveredByActiveVip = bookingVipValidation.coverageStatus === 'included';
+  const specialDateFeeInfo = useMemo(
+    () => getSpecialDateFeeForDate(selectedDate, pixConfig, isCoveredByActiveVip),
+    [selectedDate, pixConfig, isCoveredByActiveVip]
+  );
+  const effectiveServicePrice = isCoveredByActiveVip ? 0 : selectedService.price;
+  const specialFeeAmount = specialDateFeeInfo.active ? specialDateFeeInfo.amount : 0;
+  const totalBookingAmount = effectiveServicePrice + specialFeeAmount;
+  const isSpecialFeePaymentMandatory = specialDateFeeInfo.active && specialDateFeeInfo.requireUpfrontPix;
+
   const bookingPolicy = pixConfig.bookingPaymentPolicy || 'free_or_optional';
-  const isPaymentRequiredForBooking = bookingPolicy === 'require_payment' && !isCoveredByActiveVip;
+  const isPaymentRequiredForBooking =
+    (bookingPolicy === 'require_payment' && !isCoveredByActiveVip) || isSpecialFeePaymentMandatory;
 
   useEffect(() => {
+    setIsPixPaid(false);
+  }, [selectedDate, specialFeeAmount, isCoveredByActiveVip, selectedService.id]);
+
+  useEffect(() => {
+    if (isCoveredByActiveVip && specialFeeAmount > 0 && paymentOption !== 'pix-total') {
+      setPaymentOption('pix-total');
+      setIsPixPaid(false);
+      return;
+    }
     if (isPaymentRequiredForBooking && paymentOption === 'presencial') {
-      setPaymentOption((pixConfig.depositPercentage || 100) >= 100 ? 'pix-total' : 'pix-sinal');
+      setPaymentOption(
+        specialFeeAmount > 0
+          ? 'pix-sinal'
+          : (pixConfig.depositPercentage || 100) >= 100
+          ? 'pix-total'
+          : 'pix-sinal'
+      );
       setIsPixPaid(false);
     }
-  }, [isPaymentRequiredForBooking, paymentOption, pixConfig.depositPercentage]);
+  }, [isCoveredByActiveVip, specialFeeAmount, isPaymentRequiredForBooking, paymentOption, pixConfig.depositPercentage]);
 
   const triggerBookingAuthGate = (serviceId?: string) => {
     if (onRequireAuthForBooking) {
@@ -474,14 +499,37 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
     setTimeout(() => {
       const selectedDateObj = datesList.find((d) => d.dateStr === selectedDate);
       const depositPercent = pixConfig.depositPercentage || 50;
-      const depositAmount = pixConfig.fixedDepositAmount || (selectedService.price * (depositPercent / 100));
-      const pixAmountVal = isCoveredByActiveVip
+      const standardDeposit = pixConfig.fixedDepositAmount || (totalBookingAmount * (depositPercent / 100));
+      const hasUpfrontPixRequirement = isPaymentRequiredForBooking || (!isCoveredByActiveVip && paymentOption.startsWith('pix'));
+
+      const pixAmountVal = !hasUpfrontPixRequirement
         ? 0
+        : isCoveredByActiveVip && specialFeeAmount > 0
+        ? specialFeeAmount
         : paymentOption === 'pix-sinal'
-        ? depositAmount
+        ? (specialFeeAmount > 0 ? specialFeeAmount : standardDeposit)
         : paymentOption === 'pix-total'
-        ? selectedService.price
+        ? totalBookingAmount
         : 0;
+
+      const resolvedPaymentMethod: Appointment['paymentMethod'] =
+        isCoveredByActiveVip && specialFeeAmount === 0
+          ? 'presencial'
+          : paymentOption === 'presencial' && !isPaymentRequiredForBooking
+          ? 'presencial'
+          : 'pix';
+
+      const resolvedPaymentType: Appointment['paymentType'] =
+        resolvedPaymentMethod === 'presencial'
+          ? 'presencial'
+          : isCoveredByActiveVip && specialFeeAmount > 0
+          ? 'total'
+          : paymentOption === 'pix-sinal'
+          ? 'sinal'
+          : 'total';
+
+      const isFreeVipOnly = isCoveredByActiveVip && specialFeeAmount === 0;
+      const finalAppointmentPrice = specialFeeAmount > 0 ? totalBookingAmount : selectedService.price;
 
       const resolvedName = currentUser.name.trim() || clientName.trim() || 'Cliente';
       const resolvedPhone = currentUser.phone.trim() || clientPhone.trim() || '(21) 97425-6339';
@@ -495,26 +543,25 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
         date: selectedDate,
         dateFormatted: selectedDateObj ? selectedDateObj.label : selectedDate,
         time: selectedTime,
-        price: selectedService.price,
+        price: finalAppointmentPrice,
+        baseServicePrice: specialFeeAmount > 0 ? effectiveServicePrice : undefined,
+        specialDateFee: specialFeeAmount > 0 ? specialFeeAmount : undefined,
+        specialDateFeeLabel: specialFeeAmount > 0 ? specialDateFeeInfo.label : undefined,
         durationMinutes: selectedService.durationMinutes,
         status: 'confirmed',
-        paymentMethod: !isCoveredByActiveVip && paymentOption.startsWith('pix') ? 'pix' : 'presencial',
-        paymentType: isCoveredByActiveVip
-          ? 'presencial'
-          : paymentOption === 'pix-sinal'
-          ? 'sinal'
-          : paymentOption === 'pix-total'
-          ? 'total'
-          : 'presencial',
+        paymentMethod: resolvedPaymentMethod,
+        paymentType: resolvedPaymentType,
         pixAmount: pixAmountVal,
-        pixStatus: isCoveredByActiveVip ? 'paid' : 'pending',
-        paymentStatus: isCoveredByActiveVip ? 'paid' : 'pending',
+        pixStatus: isFreeVipOnly ? 'paid' : 'pending',
+        paymentStatus: isFreeVipOnly ? 'paid' : 'pending',
         clientName: resolvedName,
         clientPhone: resolvedPhone,
         clientNotes:
           clientNotes +
-          (isPixPaid && paymentOption !== 'presencial' && !isCoveredByActiveVip
-            ? ' [Pix informado pelo cliente — conferir comprovante no banco]'
+          (isPixPaid && resolvedPaymentMethod === 'pix'
+            ? specialFeeAmount > 0
+              ? ` [Pix taxa/reserva ${formatCurrencyBRL(pixAmountVal)} informado — conferir comprovante no banco]`
+              : ' [Pix informado pelo cliente — conferir comprovante no banco]'
             : ''),
         vipPlanId: bookingVipValidation.hasActivePlan ? bookingVipValidation.planId : undefined,
         vipPlanName: bookingVipValidation.hasActivePlan ? bookingVipValidation.planName : undefined,
@@ -878,6 +925,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                   {datesList.map((d) => {
                     const isSelected = selectedDate === d.dateStr;
                     const dateOcc = dateOccupancyMap[d.dateStr];
+                    const dateSpecialFee = getSpecialDateFeeForDate(d.dateStr, pixConfig, isCoveredByActiveVip);
                     return (
                       <button
                         key={d.dateStr}
@@ -885,9 +933,11 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                         onClick={() => {
                           setSelectedDate(d.dateStr);
                         }}
-                        className={`min-w-[82px] py-2.5 px-3 rounded-md flex flex-col items-center justify-center transition-all border shrink-0 ${
+                        className={`min-w-[86px] py-2.5 px-3 rounded-md flex flex-col items-center justify-center transition-all border shrink-0 ${
                           isSelected
                             ? 'bg-[#1D2125] border-[#F59E0B] text-[#F3F4F6] shadow-[0_4px_16px_rgba(245,158,11,0.2)]'
+                            : dateSpecialFee.active
+                            ? 'bg-[#1a150c] hover:bg-[#221b10] border-[#F59E0B]/40 text-[#FDE68A]'
                             : 'bg-[#121314] hover:bg-[#181a1c] border-white/[0.07] text-[#9CA3AF]'
                         }`}
                       >
@@ -900,6 +950,11 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                         {d.isToday && (
                           <span className="text-[9px] text-[#FBBF24] font-medium mt-0.5">
                             Hoje
+                          </span>
+                        )}
+                        {dateSpecialFee.active && (
+                          <span className="mt-1 text-[8px] font-black uppercase px-1.5 py-0.5 rounded bg-[#F59E0B]/20 text-[#FBBF24] border border-[#F59E0B]/40">
+                            +{formatCurrencyBRL(dateSpecialFee.amount).replace(',00', '')} taxa
                           </span>
                         )}
                         {/* Mini date occupancy pill */}
@@ -922,6 +977,25 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                     );
                   })}
                 </div>
+
+                {specialDateFeeInfo.active && (
+                  <div className="mt-2.5 p-3 rounded-xl bg-[#221A10] border border-[#F59E0B]/45 flex items-start gap-2.5 text-xs text-[#FDE68A] animate-in fade-in">
+                    <Sparkles className="w-4 h-4 text-[#F59E0B] shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <strong className="block text-[#FBBF24]">
+                        {specialDateFeeInfo.label}: + {formatCurrencyBRL(specialDateFeeInfo.amount)}
+                      </strong>
+                      <p className="text-[11px] text-[#d8c3ad] leading-snug">
+                        Para agendamentos nesta data especial, além do serviço ({formatCurrencyBRL(effectiveServicePrice)}), é cobrada uma taxa simbólica de reserva de{' '}
+                        <strong className="text-white">{formatCurrencyBRL(specialDateFeeInfo.amount)}</strong>
+                        {effectiveServicePrice > 0 && (
+                          <> (Total: <strong className="text-[#FBBF24]">{formatCurrencyBRL(totalBookingAmount)}</strong>)</>
+                        )}
+                        {specialDateFeeInfo.requireUpfrontPix && ' com pagamento prévio via Pix para garantir a vaga.'}
+                      </p>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Horizontal Time Chips */}
@@ -1144,7 +1218,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
               <div className="relative p-5 rounded-lg bg-[#1D2125] border border-[#F59E0B]/40 shadow-[0_12px_32px_-8px_rgba(0,0,0,0.8)] overflow-hidden">
                 <div className="absolute top-0 right-0 w-48 h-48 bg-[#F59E0B]/10 rounded-full blur-2xl pointer-events-none" />
 
-                <div className="flex items-start justify-between border-b border-white/[0.08] pb-4">
+                <div className="flex items-start justify-between border-b border-white/[0.08] pb-4 gap-3">
                   <div>
                     <span className="text-[11px] font-bold uppercase tracking-widest text-[#F59E0B]">
                       Resumo da Reserva VIP
@@ -1156,11 +1230,23 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                       Duração estimada: {selectedService.durationMinutes} minutos · Barbearia IMPERADOR · Rio de Janeiro
                     </p>
                   </div>
-                  <div className="text-right">
-                    <span className="text-xs text-[#9CA3AF] block">Valor do Serviço</span>
-                    <span className="text-2xl font-extrabold text-[#FBBF24] font-mono tabular-nums">
-                      {formatCurrencyBRL(selectedService.price)}
+                  <div className="text-right shrink-0">
+                    <span className="text-xs text-[#9CA3AF] block">
+                      {specialFeeAmount > 0 ? 'Total (Serviço + Taxa)' : 'Valor do Serviço'}
                     </span>
+                    <span className="text-2xl font-extrabold text-[#FBBF24] font-mono tabular-nums">
+                      {formatCurrencyBRL(specialFeeAmount > 0 ? totalBookingAmount : selectedService.price)}
+                    </span>
+                    {specialFeeAmount > 0 && (
+                      <div className="text-[11px] text-[#d8c3ad] font-mono mt-0.5 space-y-0.5">
+                        <span className="block">
+                          Serviço: {isCoveredByActiveVip ? 'R$ 0,00 (VIP)' : formatCurrencyBRL(selectedService.price)}
+                        </span>
+                        <span className="block text-[#F59E0B]">
+                          + Taxa da Data: {formatCurrencyBRL(specialFeeAmount)}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -1547,15 +1633,17 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                     <span>Forma de Pagamento & Garantia</span>
                   </label>
                   <span className="text-[10px] text-[#9CA3AF]">
-                    {isCoveredByActiveVip
+                    {isCoveredByActiveVip && specialFeeAmount === 0
                       ? 'Coberto pela assinatura VIP mensal'
                       : isPaymentRequiredForBooking
-                      ? 'Agendamento liberado após pagamento via Pix'
+                      ? specialFeeAmount > 0
+                        ? `Exige Pix de ${formatCurrencyBRL(specialFeeAmount)} p/ reservar nesta data`
+                        : 'Agendamento liberado após pagamento via Pix'
                       : 'Liberado: pague na barbearia ou adiante no Pix'}
                   </span>
                 </div>
 
-                {isCoveredByActiveVip ? (
+                {isCoveredByActiveVip && specialFeeAmount === 0 ? (
                   <div className="p-4 rounded-xl bg-[#142318] border border-[#25D366]/40 flex items-center gap-3 text-xs text-[#d1fae5]">
                     <ShieldCheck className="w-5 h-5 text-[#25D366] shrink-0" />
                     <div>
@@ -1569,16 +1657,44 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                   </div>
                 ) : (
                   <>
+                    {isCoveredByActiveVip && specialFeeAmount > 0 && (
+                      <div className="p-3.5 rounded-xl bg-[#142318] border border-[#25D366]/40 flex items-start gap-2.5 text-xs text-[#d1fae5]">
+                        <ShieldCheck className="w-4 h-4 text-[#25D366] shrink-0 mt-0.5" />
+                        <div>
+                          <strong className="text-white block">
+                            Corte coberto pelo plano {bookingVipValidation.planName} (R$ 0,00)
+                          </strong>
+                          <span className="text-[11px] text-[#A7F3D0]/90">
+                            Para esta data especial, aplique-se apenas a {specialDateFeeInfo.label} no valor de{' '}
+                            <strong className="text-[#FBBF24]">{formatCurrencyBRL(specialFeeAmount)}</strong> via Pix.
+                          </span>
+                        </div>
+                      </div>
+                    )}
+
                     {isPaymentRequiredForBooking ? (
                       <div className="p-3 rounded-xl bg-[#221A10] border border-[#F59E0B]/40 flex items-start gap-2.5 text-xs text-[#FDE68A]">
                         <Lock className="w-4 h-4 text-[#F59E0B] shrink-0 mt-0.5" />
                         <div>
                           <strong className="block text-[#FBBF24]">
-                            Agendamento mediante pagamento antecipado
+                            {specialFeeAmount > 0
+                              ? `${specialDateFeeInfo.label} (${formatCurrencyBRL(specialFeeAmount)} além do serviço)`
+                              : 'Agendamento mediante pagamento antecipado'}
                           </strong>
                           <span className="text-[11px] text-[#d8c3ad]">
-                            Para confirmar este horário, faça o Pix abaixo, toque em{' '}
-                            <strong>&ldquo;Informar Pix Realizado&rdquo;</strong> e envie o comprovante no WhatsApp (a confirmação de pago é feita após conferência no banco).
+                            {specialFeeAmount > 0 && effectiveServicePrice > 0 ? (
+                              <>
+                                Para agendar entre estas datas, pague via Pix a taxa simbólica de{' '}
+                                <strong className="text-white">{formatCurrencyBRL(specialFeeAmount)}</strong> (ou o total de{' '}
+                                <strong className="text-white">{formatCurrencyBRL(totalBookingAmount)}</strong>), toque em{' '}
+                                <strong>&ldquo;Informar Pix Realizado&rdquo;</strong> e envie o comprovante no WhatsApp.
+                              </>
+                            ) : (
+                              <>
+                                Para confirmar este horário, faça o Pix abaixo, toque em{' '}
+                                <strong>&ldquo;Informar Pix Realizado&rdquo;</strong> e envie o comprovante no WhatsApp (a confirmação de pago é feita após conferência no banco).
+                              </>
+                            )}
                           </span>
                         </div>
                       </div>
@@ -1596,121 +1712,167 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                       </div>
                     )}
 
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                      {/* Option 1: Pix Sinal */}
-                      <div
-                        onClick={() => {
-                          setPaymentOption('pix-sinal');
-                          setIsPixPaid(false);
-                        }}
-                        className={`p-3.5 rounded-xl border cursor-pointer transition-all ${
-                          paymentOption === 'pix-sinal'
-                            ? 'bg-[#1D2125] border-[#F59E0B] ring-1 ring-[#F59E0B]/40 shadow-lg'
-                            : 'bg-[#151719] border-white/10 hover:border-white/20'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between mb-1.5">
-                          <span className="text-[10px] font-bold uppercase tracking-wider text-[#F59E0B] bg-[#F59E0B]/10 px-2 py-0.5 rounded">
-                            {isPaymentRequiredForBooking ? 'Pix Reserva' : 'Opcional'}
-                          </span>
-                          <div className={`w-4 h-4 rounded-full border flex items-center justify-center ${
-                            paymentOption === 'pix-sinal' ? 'border-[#F59E0B] bg-[#F59E0B]' : 'border-white/30'
-                          }`}>
-                            {paymentOption === 'pix-sinal' && <Check className="w-3 h-3 text-[#0C0D0E] stroke-[3]" />}
+                    {!(isCoveredByActiveVip && specialFeeAmount > 0) && (
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        {/* Option 1: Pix Sinal / Taxa Simbólica da Data */}
+                        <div
+                          onClick={() => {
+                            setPaymentOption('pix-sinal');
+                            setIsPixPaid(false);
+                          }}
+                          className={`p-3.5 rounded-xl border cursor-pointer transition-all ${
+                            paymentOption === 'pix-sinal'
+                              ? 'bg-[#1D2125] border-[#F59E0B] ring-1 ring-[#F59E0B]/40 shadow-lg'
+                              : 'bg-[#151719] border-white/10 hover:border-white/20'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between mb-1.5">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-[#F59E0B] bg-[#F59E0B]/10 px-2 py-0.5 rounded">
+                              {specialFeeAmount > 0 ? 'Taxa de Reserva' : isPaymentRequiredForBooking ? 'Pix Reserva' : 'Opcional'}
+                            </span>
+                            <div className={`w-4 h-4 rounded-full border flex items-center justify-center ${
+                              paymentOption === 'pix-sinal' ? 'border-[#F59E0B] bg-[#F59E0B]' : 'border-white/30'
+                            }`}>
+                              {paymentOption === 'pix-sinal' && <Check className="w-3 h-3 text-[#0C0D0E] stroke-[3]" />}
+                            </div>
                           </div>
-                        </div>
-                        <strong className="text-xs text-[#F3F4F6] block">Sinal de Reserva ({pixConfig.depositPercentage}%)</strong>
-                        <span className="text-sm font-black text-[#FBBF24] font-mono block mt-0.5">
-                          {formatCurrencyBRL(selectedService.price * ((pixConfig.depositPercentage || 50) / 100))}
-                        </span>
-                        <span className="text-[10px] text-[#9CA3AF] mt-1 block">Garante a vaga prioritária</span>
-                      </div>
-
-                      {/* Option 2: Pix Total */}
-                      <div
-                        onClick={() => {
-                          setPaymentOption('pix-total');
-                          setIsPixPaid(false);
-                        }}
-                        className={`p-3.5 rounded-xl border cursor-pointer transition-all ${
-                          paymentOption === 'pix-total'
-                            ? 'bg-[#1D2125] border-[#F59E0B] ring-1 ring-[#F59E0B]/40 shadow-lg'
-                            : 'bg-[#151719] border-white/10 hover:border-white/20'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between mb-1.5">
-                          <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400 bg-emerald-400/10 px-2 py-0.5 rounded">
-                            100% Quitado
-                          </span>
-                          <div className={`w-4 h-4 rounded-full border flex items-center justify-center ${
-                            paymentOption === 'pix-total' ? 'border-[#F59E0B] bg-[#F59E0B]' : 'border-white/30'
-                          }`}>
-                            {paymentOption === 'pix-total' && <Check className="w-3 h-3 text-[#0C0D0E] stroke-[3]" />}
-                          </div>
-                        </div>
-                        <strong className="text-xs text-[#F3F4F6] block">Valor Total via Pix</strong>
-                        <span className="text-sm font-black text-[#FBBF24] font-mono block mt-0.5">
-                          {formatCurrencyBRL(selectedService.price)}
-                        </span>
-                        <span className="text-[10px] text-[#9CA3AF] mt-1 block">Atendimento sem espera</span>
-                      </div>
-
-                      {/* Option 3: Presencial */}
-                      <div
-                        onClick={() => {
-                          if (isPaymentRequiredForBooking) return;
-                          setPaymentOption('presencial');
-                          setIsPixPaid(false);
-                        }}
-                        aria-disabled={isPaymentRequiredForBooking}
-                        className={`p-3.5 rounded-xl border transition-all ${
-                          isPaymentRequiredForBooking
-                            ? 'bg-[#111214] border-white/[0.06] opacity-45 cursor-not-allowed'
-                            : paymentOption === 'presencial'
-                            ? 'bg-[#1D2125] border-[#F59E0B] ring-1 ring-[#F59E0B]/40 shadow-lg cursor-pointer'
-                            : 'bg-[#151719] border-white/10 hover:border-white/20 cursor-pointer'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between mb-1.5">
-                          <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded ${
-                            isPaymentRequiredForBooking
-                              ? 'text-red-300 bg-red-950/60'
-                              : 'text-[#86efac] bg-[#25D366]/10'
-                          }`}>
-                            {isPaymentRequiredForBooking ? 'Bloqueado' : 'Sem Pagar Agora'}
-                          </span>
-                          <div className={`w-4 h-4 rounded-full border flex items-center justify-center ${
-                            paymentOption === 'presencial' && !isPaymentRequiredForBooking
-                              ? 'border-[#F59E0B] bg-[#F59E0B]'
-                              : 'border-white/30'
-                          }`}>
-                            {paymentOption === 'presencial' && !isPaymentRequiredForBooking && (
-                              <Check className="w-3 h-3 text-[#0C0D0E] stroke-[3]" />
+                          <strong className="text-xs text-[#F3F4F6] block">
+                            {specialFeeAmount > 0
+                              ? 'Pagar Taxa Simbólica Agora'
+                              : `Sinal de Reserva (${pixConfig.depositPercentage}%)`}
+                          </strong>
+                          <span className="text-sm font-black text-[#FBBF24] font-mono block mt-0.5">
+                            {formatCurrencyBRL(
+                              specialFeeAmount > 0
+                                ? specialFeeAmount
+                                : selectedService.price * ((pixConfig.depositPercentage || 50) / 100)
                             )}
-                          </div>
+                          </span>
+                          <span className="text-[10px] text-[#9CA3AF] mt-1 block">
+                            {specialFeeAmount > 0
+                              ? `+ ${formatCurrencyBRL(effectiveServicePrice)} do serviço no dia`
+                              : 'Garante a vaga prioritária'}
+                          </span>
                         </div>
-                        <strong className="text-xs text-[#F3F4F6] block">Pagar na Recepção</strong>
-                        <span className="text-sm font-black text-[#F3F4F6] font-mono block mt-0.5">
-                          {isPaymentRequiredForBooking ? 'Indisponível' : 'Cartão / Dinheiro / Pix'}
-                        </span>
-                        <span className="text-[10px] text-[#9CA3AF] mt-1 block">
-                          {isPaymentRequiredForBooking
-                            ? 'Exige pagamento prévio via Pix'
-                            : 'Pague após o corte na barbearia'}
-                        </span>
+
+                        {/* Option 2: Pix Total */}
+                        <div
+                          onClick={() => {
+                            setPaymentOption('pix-total');
+                            setIsPixPaid(false);
+                          }}
+                          className={`p-3.5 rounded-xl border cursor-pointer transition-all ${
+                            paymentOption === 'pix-total'
+                              ? 'bg-[#1D2125] border-[#F59E0B] ring-1 ring-[#F59E0B]/40 shadow-lg'
+                              : 'bg-[#151719] border-white/10 hover:border-white/20'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between mb-1.5">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400 bg-emerald-400/10 px-2 py-0.5 rounded">
+                              100% Quitado
+                            </span>
+                            <div className={`w-4 h-4 rounded-full border flex items-center justify-center ${
+                              paymentOption === 'pix-total' ? 'border-[#F59E0B] bg-[#F59E0B]' : 'border-white/30'
+                            }`}>
+                              {paymentOption === 'pix-total' && <Check className="w-3 h-3 text-[#0C0D0E] stroke-[3]" />}
+                            </div>
+                          </div>
+                          <strong className="text-xs text-[#F3F4F6] block">
+                            {specialFeeAmount > 0 ? 'Total (Serviço + Taxa) via Pix' : 'Valor Total via Pix'}
+                          </strong>
+                          <span className="text-sm font-black text-[#FBBF24] font-mono block mt-0.5">
+                            {formatCurrencyBRL(totalBookingAmount)}
+                          </span>
+                          <span className="text-[10px] text-[#9CA3AF] mt-1 block">
+                            {specialFeeAmount > 0 ? 'Tudo quitado sem saldo no local' : 'Atendimento sem espera'}
+                          </span>
+                        </div>
+
+                        {/* Option 3: Presencial */}
+                        <div
+                          onClick={() => {
+                            if (isPaymentRequiredForBooking) return;
+                            setPaymentOption('presencial');
+                            setIsPixPaid(false);
+                          }}
+                          aria-disabled={isPaymentRequiredForBooking}
+                          className={`p-3.5 rounded-xl border transition-all ${
+                            isPaymentRequiredForBooking
+                              ? 'bg-[#111214] border-white/[0.06] opacity-45 cursor-not-allowed'
+                              : paymentOption === 'presencial'
+                              ? 'bg-[#1D2125] border-[#F59E0B] ring-1 ring-[#F59E0B]/40 shadow-lg cursor-pointer'
+                              : 'bg-[#151719] border-white/10 hover:border-white/20 cursor-pointer'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between mb-1.5">
+                            <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded ${
+                              isPaymentRequiredForBooking
+                                ? 'text-red-300 bg-red-950/60'
+                                : 'text-[#86efac] bg-[#25D366]/10'
+                            }`}>
+                              {isPaymentRequiredForBooking ? 'Bloqueado' : 'Sem Pagar Agora'}
+                            </span>
+                            <div className={`w-4 h-4 rounded-full border flex items-center justify-center ${
+                              paymentOption === 'presencial' && !isPaymentRequiredForBooking
+                                ? 'border-[#F59E0B] bg-[#F59E0B]'
+                                : 'border-white/30'
+                            }`}>
+                              {paymentOption === 'presencial' && !isPaymentRequiredForBooking && (
+                                <Check className="w-3 h-3 text-[#0C0D0E] stroke-[3]" />
+                              )}
+                            </div>
+                          </div>
+                          <strong className="text-xs text-[#F3F4F6] block">Pagar na Recepção</strong>
+                          <span className="text-sm font-black text-[#F3F4F6] font-mono block mt-0.5">
+                            {isPaymentRequiredForBooking ? 'Indisponível' : 'Cartão / Dinheiro / Pix'}
+                          </span>
+                          <span className="text-[10px] text-[#9CA3AF] mt-1 block">
+                            {isPaymentRequiredForBooking
+                              ? specialFeeAmount > 0
+                                ? 'Exige Pix da taxa simbólica'
+                                : 'Exige pagamento prévio via Pix'
+                              : 'Pague após o corte na barbearia'}
+                          </span>
+                        </div>
                       </div>
-                    </div>
+                    )}
 
                     {/* Embedded Pix QR Code in checkout if customer selects Pix */}
-                    {paymentOption !== 'presencial' && (
+                    {(paymentOption !== 'presencial' || (isCoveredByActiveVip && specialFeeAmount > 0)) && (
                       <div className="mt-2 animate-in fade-in duration-200">
                         <PixPaymentCard
-                          totalAmount={selectedService.price}
+                          totalAmount={totalBookingAmount}
                           appointmentId={`PRE-${Date.now().toString().slice(-4)}`}
                           pixConfig={pixConfig}
-                          initialPaymentType={paymentOption === 'pix-total' ? 'total' : 'sinal'}
+                          initialPaymentType={
+                            isCoveredByActiveVip && specialFeeAmount > 0
+                              ? 'total'
+                              : paymentOption === 'pix-total'
+                              ? 'total'
+                              : 'sinal'
+                          }
+                          customDepositAmount={
+                            specialFeeAmount > 0 && effectiveServicePrice > 0 ? specialFeeAmount : undefined
+                          }
+                          customDepositLabel={
+                            specialFeeAmount > 0 && effectiveServicePrice > 0
+                              ? 'Taxa de Reserva (Data Especial)'
+                              : undefined
+                          }
+                          customTotalLabel={
+                            specialFeeAmount > 0
+                              ? effectiveServicePrice > 0
+                                ? 'Total (Serviço + Taxa)'
+                                : specialDateFeeInfo.label
+                              : undefined
+                          }
+                          hideSinalToggle={isCoveredByActiveVip && specialFeeAmount > 0}
                           onPaymentConfirmed={(type) => {
-                            setPaymentOption(type === 'total' ? 'pix-total' : 'pix-sinal');
+                            if (isCoveredByActiveVip && specialFeeAmount > 0) {
+                              setPaymentOption('pix-total');
+                            } else {
+                              setPaymentOption(type === 'total' ? 'pix-total' : 'pix-sinal');
+                            }
                             setIsPixPaid(true);
                           }}
                         />

@@ -693,6 +693,11 @@ export async function createAppointmentInCloud(
     clientReview: appt.clientReview?.slice(0, 500),
     reviewedAt: appt.reviewedAt?.slice(0, 60),
     resultPhotos: appt.resultPhotos?.slice(0, 6),
+    baseServicePrice:
+      typeof appt.baseServicePrice === 'number' ? Number(appt.baseServicePrice) : undefined,
+    specialDateFee:
+      typeof appt.specialDateFee === 'number' ? Number(appt.specialDateFee) : undefined,
+    specialDateFeeLabel: appt.specialDateFeeLabel?.slice(0, 120),
     createdAt: (appt.createdAt || new Date().toISOString()).slice(0, 60),
     serverCreatedAt: serverTimestamp(),
     serverUpdatedAt: serverTimestamp(),
@@ -1055,6 +1060,11 @@ function mapDocToAppointment(data: Record<string, unknown>, id: string): Appoint
     clientReview: typeof data.clientReview === 'string' ? data.clientReview : undefined,
     reviewedAt: typeof data.reviewedAt === 'string' ? data.reviewedAt : undefined,
     resultPhotos: Array.isArray(data.resultPhotos) ? (data.resultPhotos as string[]) : undefined,
+    baseServicePrice:
+      typeof data.baseServicePrice === 'number' ? data.baseServicePrice : undefined,
+    specialDateFee: typeof data.specialDateFee === 'number' ? data.specialDateFee : undefined,
+    specialDateFeeLabel:
+      typeof data.specialDateFeeLabel === 'string' ? data.specialDateFeeLabel : undefined,
     createdAt:
       typeof data.createdAt === 'string'
         ? data.createdAt

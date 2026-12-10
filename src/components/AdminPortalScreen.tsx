@@ -54,7 +54,7 @@ import { MetricsScreen } from './MetricsScreen';
 import { ClientsTab } from './ClientsTab';
 import { ImageFitControl } from './ImageFitControl';
 import { getImageFitClasses } from '../utils/imageHelpers';
-import { DEFAULT_PIX_CONFIG, generatePixPayload, generatePixQrCodeDataUrl } from '../utils/pix';
+import { DEFAULT_PIX_CONFIG, normalizePixConfig, generatePixPayload, generatePixQrCodeDataUrl } from '../utils/pix';
 import { DEFAULT_SPECIALTY_CATEGORIES, DEFAULT_VIP_PLANS, INITIAL_VIP_SUBSCRIBERS } from '../data/barberData';
 import { validateAppointmentVipCoverage } from '../utils/vipValidation';
 import { VipValidationBadge } from './VipValidationBadge';
@@ -195,7 +195,7 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
     ...vipConfig,
     plans: vipConfig.plans && vipConfig.plans.length > 0 ? vipConfig.plans : DEFAULT_VIP_PLANS
   });
-  const [localPixConfig, setLocalPixConfig] = useState<PixConfig>(pixConfig);
+  const [localPixConfig, setLocalPixConfig] = useState<PixConfig>(() => normalizePixConfig(pixConfig));
   const [localSpecialties, setLocalSpecialties] = useState<SpecialtyCategory[]>(specialties);
   const [adminQrPreview, setAdminQrPreview] = useState<string>('');
   const [adminPixPayload, setAdminPixPayload] = useState<string>('');
@@ -336,6 +336,24 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
       plans: vipConfig.plans && vipConfig.plans.length > 0 ? vipConfig.plans : DEFAULT_VIP_PLANS
     });
   }, [vipConfig]);
+
+  React.useEffect(() => {
+    setLocalPixConfig(normalizePixConfig(pixConfig));
+  }, [pixConfig]);
+
+  const bottomNavItemRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+
+  React.useEffect(() => {
+    const activeBtn = bottomNavItemRefs.current[activeTab];
+    if (activeBtn && typeof activeBtn.scrollIntoView === 'function') {
+      activeBtn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+    }
+  }, [activeTab]);
+
+  const selectAdminTab = (tabId: string) => {
+    setActiveTab(tabId);
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  };
 
   const notify = (msg: string) => {
     setToastMsg(msg);
@@ -1106,6 +1124,23 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
     );
   };
 
+  const handleToggleSpecialDateFee = () => {
+    const nextEnabled = !localPixConfig.specialFeeEnabled;
+    const updated: PixConfig = {
+      ...localPixConfig,
+      specialFeeEnabled: nextEnabled
+    };
+    setLocalPixConfig(updated);
+    if (onUpdatePixConfig) {
+      onUpdatePixConfig(updated);
+    }
+    notify(
+      nextEnabled
+        ? `Taxa especial ativada (${formatCurrencyBRL(updated.specialFeeAmount || 20)} de ${updated.specialFeeStartDate} a ${updated.specialFeeEndDate})!`
+        : 'Taxa especial por período desativada.'
+    );
+  };
+
   const handleSaveSpecialties = () => {
     if (onUpdateSpecialties) {
       onUpdateSpecialties(localSpecialties);
@@ -1168,7 +1203,7 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
   const availableCount = currentSlotAvailabilities.filter((s) => s.status === 'available').length;
 
   return (
-    <div className="w-full min-h-screen bg-[#0C0D0E] text-[#E3E2E3] pb-16 animate-in fade-in duration-200">
+    <div className="w-full min-h-screen bg-[#0C0D0E] text-[#E3E2E3] pb-28 md:pb-16 animate-in fade-in duration-200">
       {/* Toast Alert */}
       {toastMsg && (
         <div className="fixed top-20 left-1/2 -translate-x-1/2 z-50 px-5 py-2.5 bg-[#F59E0B] text-[#0C0D0E] font-bold text-xs rounded-full shadow-2xl flex items-center gap-2 animate-in fade-in">
@@ -1404,7 +1439,7 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
         <div className="relative">
           <select
             value={activeTab}
-            onChange={(e) => setActiveTab(e.target.value)}
+            onChange={(e) => selectAdminTab(e.target.value)}
             className="w-full h-11 pl-3.5 pr-9 bg-[#151719] border-2 border-[#F59E0B]/50 rounded-xl text-[#F3F4F6] text-xs font-bold focus:outline-none focus:ring-2 focus:ring-[#F59E0B]/30 appearance-none shadow-md"
           >
             <option value="agendamentos">📅 Agendamentos ({appointments.length})</option>
@@ -2464,6 +2499,51 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
               </div>
             </div>
 
+            {/* Quick Special Date Symbolic Fee Switcher */}
+            <div className="bg-[#151719] p-3.5 sm:p-4 rounded-xl sm:rounded-2xl border border-[#F59E0B]/25 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="flex items-start sm:items-center gap-2.5">
+                <div className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${
+                  localPixConfig.specialFeeEnabled
+                    ? 'bg-[#F59E0B]/15 border-[#F59E0B]/40 text-[#F59E0B]'
+                    : 'bg-[#1D2125] border-white/10 text-[#9CA3AF]'
+                }`}>
+                  <Sparkles className="w-4 h-4" />
+                </div>
+                <div>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-[#9CA3AF] block">
+                    Taxa Simbólica por Datas Especiais
+                  </span>
+                  <strong className="text-xs sm:text-sm text-[#F3F4F6]">
+                    {localPixConfig.specialFeeEnabled
+                      ? `Ativa: +${formatCurrencyBRL(localPixConfig.specialFeeAmount || 0)} além do serviço (${(localPixConfig.specialFeeStartDate || '').split('-').reverse().slice(0, 2).join('/')} a ${(localPixConfig.specialFeeEndDate || '').split('-').reverse().slice(0, 2).join('/')})`
+                      : 'Desativada — Nenhuma taxa extra por data'}
+                  </strong>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleToggleSpecialDateFee}
+                  className={`h-9 px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 border transition-all ${
+                    localPixConfig.specialFeeEnabled
+                      ? 'bg-[#F59E0B] text-[#0C0D0E] border-[#F59E0B] font-black shadow-md'
+                      : 'bg-[#0C0D0E] text-[#9CA3AF] border-white/10 hover:text-white'
+                  }`}
+                >
+                  <span>{localPixConfig.specialFeeEnabled ? 'Desativar Taxa' : 'Ativar Taxa'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => selectAdminTab('pix')}
+                  className="h-9 px-3 rounded-xl bg-[#1D2125] hover:bg-[#25292E] text-[#FBBF24] border border-[#F59E0B]/35 text-xs font-bold flex items-center gap-1.5 transition-all"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                  <span>Editar Datas/Valor</span>
+                </button>
+              </div>
+            </div>
+
             <div className="bg-[#151719] p-3 sm:p-4 rounded-xl sm:rounded-2xl border border-white/[0.08] flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 sm:gap-3">
               <div className="relative flex-1">
                 <Search className="w-4 h-4 absolute left-3 top-3 sm:top-2.5 text-[#9CA3AF]" />
@@ -2633,9 +2713,16 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                         <div className="flex flex-col sm:flex-row md:flex-row items-stretch sm:items-center justify-between md:justify-end gap-3 pt-2 md:pt-0 border-t md:border-t-0 border-white/[0.06] shrink-0">
                           <div className="flex items-center justify-between md:block md:text-right md:mr-2">
                             <span className="text-[10px] uppercase font-bold text-[#9CA3AF] md:hidden">Valor:</span>
-                            <span className="text-lg font-black font-mono text-[#FBBF24]">
-                              {formatCurrencyBRL(appt.price)}
-                            </span>
+                            <div>
+                              <span className="text-lg font-black font-mono text-[#FBBF24] block leading-tight">
+                                {formatCurrencyBRL(appt.price)}
+                              </span>
+                              {appt.specialDateFee && appt.specialDateFee > 0 && (
+                                <span className="text-[10px] text-[#F59E0B] font-semibold block">
+                                  Inclui +{formatCurrencyBRL(appt.specialDateFee)} taxa data
+                                </span>
+                              )}
+                            </div>
                           </div>
 
                           <div className="grid grid-cols-2 sm:flex flex-wrap items-center gap-2 w-full md:w-auto">
@@ -5316,6 +5403,175 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
               </p>
             </div>
 
+            {/* SECTION: SPECIAL PERIOD BOOKING FEE (EX: DIA 20 AO DIA 30) */}
+            <div className="p-5 rounded-2xl bg-[#151719] border border-[#F59E0B]/40 shadow-xl space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/[0.08] pb-3">
+                <div className="flex items-start gap-2.5">
+                  <div className="w-9 h-9 rounded-lg bg-[#F59E0B]/15 border border-[#F59E0B]/35 flex items-center justify-center text-[#F59E0B] shrink-0">
+                    <Calendar className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h4 className="text-sm sm:text-base font-black text-[#F3F4F6] flex flex-wrap items-center gap-2">
+                      <span>Taxa Simbólica por Datas Específicas (Ex: Dia 20 ao 30)</span>
+                      <span
+                        className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full border ${
+                          localPixConfig.specialFeeEnabled
+                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                            : 'bg-white/5 text-[#9CA3AF] border-white/10'
+                        }`}
+                      >
+                        {localPixConfig.specialFeeEnabled ? 'Ativa no Site' : 'Desativada'}
+                      </span>
+                    </h4>
+                    <p className="text-xs text-[#9CA3AF] mt-0.5 leading-relaxed">
+                      Cobra um valor simbólico de reserva além do preço do corte/serviço dentro do período escolhido (Ex: Corte R$ 35 + Taxa R$ 20 = R$ 55).
+                    </p>
+                  </div>
+                </div>
+
+                <label className="flex items-center gap-2.5 cursor-pointer bg-[#0C0D0E] px-3.5 py-2 rounded-xl border border-white/10 shrink-0 self-start sm:self-auto">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(localPixConfig.specialFeeEnabled)}
+                    onChange={(e) =>
+                      setLocalPixConfig({
+                        ...localPixConfig,
+                        specialFeeEnabled: e.target.checked
+                      })
+                    }
+                    className="w-4 h-4 rounded accent-[#F59E0B]"
+                  />
+                  <span className="text-xs font-black text-[#F3F4F6]">Ativar Taxa por Período</span>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                <div>
+                  <label className="text-[10px] font-bold uppercase text-[#9CA3AF] block mb-1">
+                    Data Início *
+                  </label>
+                  <input
+                    type="date"
+                    value={localPixConfig.specialFeeStartDate || ''}
+                    onChange={(e) =>
+                      setLocalPixConfig({
+                        ...localPixConfig,
+                        specialFeeStartDate: e.target.value
+                      })
+                    }
+                    className="w-full h-11 sm:h-10 px-3 bg-[#0C0D0E] border border-white/10 rounded-lg text-[#F3F4F6] text-base sm:text-xs font-mono font-bold focus:border-[#F59E0B] focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-[10px] font-bold uppercase text-[#9CA3AF] block mb-1">
+                    Data Fim *
+                  </label>
+                  <input
+                    type="date"
+                    value={localPixConfig.specialFeeEndDate || ''}
+                    onChange={(e) =>
+                      setLocalPixConfig({
+                        ...localPixConfig,
+                        specialFeeEndDate: e.target.value
+                      })
+                    }
+                    className="w-full h-11 sm:h-10 px-3 bg-[#0C0D0E] border border-white/10 rounded-lg text-[#F3F4F6] text-base sm:text-xs font-mono font-bold focus:border-[#F59E0B] focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-[10px] font-bold uppercase text-[#F59E0B] block mb-1">
+                    Valor Simbólico (R$) *
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={localPixConfig.specialFeeAmount ?? 20}
+                    onChange={(e) =>
+                      setLocalPixConfig({
+                        ...localPixConfig,
+                        specialFeeAmount: Math.max(0, Number(e.target.value) || 0)
+                      })
+                    }
+                    className="w-full h-11 sm:h-10 px-3 bg-[#0C0D0E] border border-[#F59E0B]/50 rounded-lg text-[#FBBF24] text-base sm:text-xs font-mono font-black focus:border-[#F59E0B] focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-[10px] font-bold uppercase text-[#9CA3AF] block mb-1">
+                    Nome / Descrição da Taxa
+                  </label>
+                  <input
+                    type="text"
+                    value={localPixConfig.specialFeeLabel || ''}
+                    onChange={(e) =>
+                      setLocalPixConfig({
+                        ...localPixConfig,
+                        specialFeeLabel: e.target.value
+                      })
+                    }
+                    placeholder="Ex: Taxa Especial de Reserva (20/12 a 30/12)"
+                    className="w-full h-11 sm:h-10 px-3 bg-[#0C0D0E] border border-white/10 rounded-lg text-[#F3F4F6] text-base sm:text-xs font-bold focus:border-[#F59E0B] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+                <div className="space-y-2 text-xs">
+                  <label className="flex items-center gap-2 cursor-pointer text-[#F3F4F6]">
+                    <input
+                      type="checkbox"
+                      checked={localPixConfig.specialFeeRequireUpfrontPix ?? true}
+                      onChange={(e) =>
+                        setLocalPixConfig({
+                          ...localPixConfig,
+                          specialFeeRequireUpfrontPix: e.target.checked
+                        })
+                      }
+                      className="w-4 h-4 rounded accent-[#F59E0B]"
+                    />
+                    <span>Exigir pagamento antecipado desta taxa via Pix para liberar a vaga nestas datas</span>
+                  </label>
+
+                  <label className="flex items-center gap-2 cursor-pointer text-[#9CA3AF]">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(localPixConfig.specialFeeExemptVip)}
+                      onChange={(e) =>
+                        setLocalPixConfig({
+                          ...localPixConfig,
+                          specialFeeExemptVip: e.target.checked
+                        })
+                      }
+                      className="w-4 h-4 rounded accent-[#F59E0B]"
+                    />
+                    <span>Isentar assinantes do Clube VIP desta taxa especial</span>
+                  </label>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleSavePixConfig}
+                  className="h-10 px-4 rounded-xl bg-[#F59E0B] hover:bg-[#D97706] text-[#0C0D0E] font-black text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 shadow-md shrink-0 active:scale-95 transition-all"
+                >
+                  <Save className="w-4 h-4" />
+                  <span>Salvar Taxa Especial</span>
+                </button>
+              </div>
+
+              <div className="p-3 rounded-xl bg-[#0C0D0E] border border-[#F59E0B]/25 text-[11px] text-[#d8c3ad] flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-[#F59E0B] shrink-0" />
+                <span>
+                  Simulação para o cliente: Corte de <strong className="text-white">R$ 35,00</strong> + Taxa de{' '}
+                  <strong className="text-[#FBBF24]">{formatCurrencyBRL(localPixConfig.specialFeeAmount || 0)}</strong> ={' '}
+                  <strong className="text-white">{formatCurrencyBRL(35 + (localPixConfig.specialFeeAmount || 0))}</strong>{' '}
+                  (cliente paga {formatCurrencyBRL(localPixConfig.specialFeeAmount || 0)} no Pix para reservar e R$ 35,00 no local, ou o total no Pix).
+                </span>
+              </div>
+            </div>
+
             {/* SECTION: UPLOAD YOUR OWN REAL QR CODE PHOTO (JPG / PNG) */}
             <div className="p-5 rounded-2xl bg-[#151719] border border-[#F59E0B]/30 shadow-xl space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-white/[0.08] pb-3">
@@ -5682,6 +5938,78 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
           </div>
         )}
       </div>
+
+      {/* ADMIN FIXED MOBILE BOTTOM NAVIGATION BAR (MIRRORS CLIENT NAVIGATION AT BOTTOM) */}
+      <nav
+        aria-label="Navegação Rápida ADM Mobile"
+        className="md:hidden fixed bottom-0 left-0 right-0 w-full max-w-full z-40 bg-[#0C0D0E]/95 backdrop-blur-xl border-t border-[#F59E0B]/25 px-1.5 py-1.5 shadow-[0_-10px_28px_rgba(0,0,0,0.8)]"
+        style={{ paddingBottom: 'max(0.375rem, env(safe-area-inset-bottom))' }}
+      >
+        <div className="flex items-center gap-1 overflow-x-auto scrollbar-none">
+          {[
+            { id: 'agendamentos', label: 'Agenda', icon: Calendar, badge: appointments.length },
+            { id: 'servicos', label: 'Serviços', icon: Scissors },
+            { id: 'galeria', label: 'Fotos', icon: Camera },
+            { id: 'barbeiros', label: 'Barbeiros', icon: Users },
+            { id: 'pix', label: 'Pix', icon: QrCode },
+            { id: 'clientes', label: 'Clientes', icon: UserCheck, badge: blockedClients.length > 0 ? blockedClients.length : undefined, isRedBadge: blockedClients.length > 0 },
+            { id: 'vip', label: 'VIP', icon: Crown },
+            { id: 'horarios', label: 'Horários', icon: Clock },
+            { id: 'metricas', label: 'Métricas', icon: BarChart3 },
+            { id: 'cursos', label: 'Cursos', icon: GraduationCap },
+            { id: 'temas', label: 'Temas', icon: Sparkles },
+            { id: 'atelier', label: 'Dados', icon: Settings }
+          ].map((item) => {
+            const Icon = item.icon;
+            const isActive = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                ref={(el) => {
+                  bottomNavItemRefs.current[item.id] = el;
+                }}
+                type="button"
+                onClick={() => selectAdminTab(item.id)}
+                className={`relative min-w-[62px] py-1 px-1 rounded-lg flex flex-col items-center justify-center gap-0.5 transition-all select-none active:scale-95 shrink-0 ${
+                  isActive
+                    ? 'text-[#F59E0B]'
+                    : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
+                }`}
+              >
+                {item.badge !== undefined && item.badge > 0 && (
+                  <span
+                    className={`absolute top-0.5 right-2 text-[8px] font-black px-1 rounded-full leading-tight ${
+                      item.isRedBadge
+                        ? 'bg-red-500 text-white'
+                        : isActive
+                        ? 'bg-[#F59E0B] text-[#0C0D0E]'
+                        : 'bg-white/15 text-[#F3F4F6]'
+                    }`}
+                  >
+                    {item.badge}
+                  </span>
+                )}
+                <div
+                  className={`w-7 h-7 rounded-lg flex items-center justify-center transition-all ${
+                    isActive
+                      ? 'bg-[#F59E0B]/15 border border-[#F59E0B]/40 shadow-[0_0_12px_rgba(245,158,11,0.25)] text-[#F59E0B]'
+                      : 'text-[#9CA3AF]'
+                  }`}
+                >
+                  <Icon className={`w-3.5 h-3.5 ${isActive ? 'stroke-[2.5]' : 'stroke-[1.8]'}`} />
+                </div>
+                <span
+                  className={`text-[9px] tracking-tight leading-none truncate w-full text-center ${
+                    isActive ? 'font-black text-[#F59E0B]' : 'font-medium'
+                  }`}
+                >
+                  {item.label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
     </div>
   );
 };

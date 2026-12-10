@@ -273,6 +273,16 @@
           "type": "array",
           "description": "Compressed service result photo URLs attached by barbers"
         },
+        "baseServicePrice": {
+          "type": "number"
+        },
+        "specialDateFee": {
+          "type": "number"
+        },
+        "specialDateFeeLabel": {
+          "type": "string",
+          "maxLength": 120
+        },
         "createdAt": {
           "type": "string",
           "maxLength": 60

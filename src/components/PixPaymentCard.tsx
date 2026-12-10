@@ -12,6 +12,10 @@ interface PixPaymentCardProps {
   whatsappReceiptUrl?: string;
   onPaymentConfirmed?: (type: 'sinal' | 'total', amount: number) => void;
   compact?: boolean;
+  customDepositAmount?: number;
+  customDepositLabel?: string;
+  customTotalLabel?: string;
+  hideSinalToggle?: boolean;
 }
 
 export const PixPaymentCard: React.FC<PixPaymentCardProps> = ({
@@ -21,13 +25,21 @@ export const PixPaymentCard: React.FC<PixPaymentCardProps> = ({
   initialPaymentType,
   alreadyPaid = false,
   whatsappReceiptUrl,
-  onPaymentConfirmed
+  onPaymentConfirmed,
+  customDepositAmount,
+  customDepositLabel,
+  customTotalLabel,
+  hideSinalToggle = false
 }) => {
   const depositPercent = pixConfig.depositPercentage || 50;
-  const depositAmount = pixConfig.fixedDepositAmount || (totalAmount * (depositPercent / 100));
+  const hasCustomDeposit = typeof customDepositAmount === 'number' && customDepositAmount > 0;
+  const depositAmount = hasCustomDeposit
+    ? Math.min(customDepositAmount, totalAmount)
+    : pixConfig.fixedDepositAmount || (totalAmount * (depositPercent / 100));
+  const showSinalToggle = !hideSinalToggle && depositAmount < totalAmount;
 
   const [paymentType, setPaymentType] = useState<'sinal' | 'total'>(
-    initialPaymentType || (depositPercent >= 100 ? 'total' : 'sinal')
+    !showSinalToggle ? 'total' : initialPaymentType || (depositPercent >= 100 && !hasCustomDeposit ? 'total' : 'sinal')
   );
   const [copied, setCopied] = useState(false);
   const [qrCodeDataUrl, setQrCodeDataUrl] = useState<string>('');
@@ -36,12 +48,16 @@ export const PixPaymentCard: React.FC<PixPaymentCardProps> = ({
   const [timeLeft, setTimeLeft] = useState(900); // 15 minutes timer
 
   useEffect(() => {
+    if (!showSinalToggle) {
+      setPaymentType('total');
+      return;
+    }
     if (initialPaymentType) {
       setPaymentType(initialPaymentType);
     }
-  }, [initialPaymentType]);
+  }, [initialPaymentType, showSinalToggle]);
 
-  const currentAmount = paymentType === 'sinal' ? depositAmount : totalAmount;
+  const currentAmount = showSinalToggle && paymentType === 'sinal' ? depositAmount : totalAmount;
 
   const isCustomImageActive = (pixConfig.useCustomImage || !qrCodeDataUrl) && !!pixConfig.customQrImageUrl;
   const [copiedKey, setCopiedKey] = useState(false);
@@ -148,39 +164,41 @@ export const PixPaymentCard: React.FC<PixPaymentCardProps> = ({
       </div>
 
       {/* Toggle: Sinal vs Total */}
-      <div className="grid grid-cols-2 gap-2 p-1 bg-[#0C0D0E] rounded-xl border border-white/[0.08] text-xs font-bold">
-        <button
-          type="button"
-          onClick={() => {
-            setPaymentType('sinal');
-            setPixReported(false);
-          }}
-          className={`py-2 px-2 rounded-lg flex flex-col sm:flex-row items-center justify-center gap-1 transition-all ${
-            paymentType === 'sinal'
-              ? 'bg-[#F59E0B] text-[#0C0D0E] shadow-md font-black'
-              : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
-          }`}
-        >
-          <span className="truncate">Pagar Sinal ({depositPercent}%)</span>
-          <span className="font-mono text-xs font-black">{formatCurrencyBRL(depositAmount)}</span>
-        </button>
+      {showSinalToggle && (
+        <div className="grid grid-cols-2 gap-2 p-1 bg-[#0C0D0E] rounded-xl border border-white/[0.08] text-xs font-bold">
+          <button
+            type="button"
+            onClick={() => {
+              setPaymentType('sinal');
+              setPixReported(false);
+            }}
+            className={`py-2 px-2 rounded-lg flex flex-col sm:flex-row items-center justify-center gap-1 transition-all ${
+              paymentType === 'sinal'
+                ? 'bg-[#F59E0B] text-[#0C0D0E] shadow-md font-black'
+                : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
+            }`}
+          >
+            <span className="truncate">{customDepositLabel || `Pagar Sinal (${depositPercent}%)`}</span>
+            <span className="font-mono text-xs font-black">{formatCurrencyBRL(depositAmount)}</span>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => {
-            setPaymentType('total');
-            setPixReported(false);
-          }}
-          className={`py-2 px-2 rounded-lg flex flex-col sm:flex-row items-center justify-center gap-1 transition-all ${
-            paymentType === 'total'
-              ? 'bg-[#F59E0B] text-[#0C0D0E] shadow-md font-black'
-              : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
-          }`}
-        >
-          <span className="truncate">Valor Total (100%)</span>
-          <span className="font-mono text-xs font-black">{formatCurrencyBRL(totalAmount)}</span>
-        </button>
-      </div>
+          <button
+            type="button"
+            onClick={() => {
+              setPaymentType('total');
+              setPixReported(false);
+            }}
+            className={`py-2 px-2 rounded-lg flex flex-col sm:flex-row items-center justify-center gap-1 transition-all ${
+              paymentType === 'total'
+                ? 'bg-[#F59E0B] text-[#0C0D0E] shadow-md font-black'
+                : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
+            }`}
+          >
+            <span className="truncate">{customTotalLabel || 'Valor Total (100%)'}</span>
+            <span className="font-mono text-xs font-black">{formatCurrencyBRL(totalAmount)}</span>
+          </button>
+        </div>
+      )}
 
       {/* Main QR Code & Copia e Cola Container */}
       <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center">
@@ -227,7 +245,9 @@ export const PixPaymentCard: React.FC<PixPaymentCardProps> = ({
           <div className="bg-[#181B1E] p-3 rounded-xl border border-white/[0.08] flex items-center justify-between gap-2">
             <div>
               <span className="text-[10px] uppercase font-bold text-[#9CA3AF] block">
-                {paymentType === 'sinal' ? `Sinal de Reserva (${depositPercent}%)` : 'Valor Total do Atendimento'}
+                {showSinalToggle && paymentType === 'sinal'
+                  ? customDepositLabel || `Sinal de Reserva (${depositPercent}%)`
+                  : customTotalLabel || 'Valor Total do Atendimento'}
               </span>
               <strong className="text-xl sm:text-2xl font-black text-[#FBBF24] font-mono tabular-nums">
                 {formatCurrencyBRL(currentAmount)}

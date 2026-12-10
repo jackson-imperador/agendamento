@@ -68,6 +68,9 @@ export interface Appointment {
   clientReview?: string;
   reviewedAt?: string;
   resultPhotos?: string[];
+  baseServicePrice?: number;
+  specialDateFee?: number;
+  specialDateFeeLabel?: string;
   createdAt: string;
 }
 
@@ -90,6 +93,14 @@ export interface PixConfig {
   customQrImageUrl?: string; // Imagem do QR Code oficial enviado pelo usuário (Base64 ou URL)
   customPayload?: string; // Código Copia e Cola oficial gerado pelo banco do usuário
   useCustomImage?: boolean; // Se verdadeiro, exibe a foto oficial do usuário em vez do QR Code gerado
+  // Taxa adicional simbólica por período / datas específicas (ex: dia 20 ao dia 30)
+  specialFeeEnabled?: boolean;
+  specialFeeAmount?: number;
+  specialFeeStartDate?: string; // YYYY-MM-DD
+  specialFeeEndDate?: string; // YYYY-MM-DD
+  specialFeeLabel?: string;
+  specialFeeRequireUpfrontPix?: boolean;
+  specialFeeExemptVip?: boolean;
 }
 
 export interface LoyaltyProfile {

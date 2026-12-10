@@ -85,7 +85,7 @@ import {
   INITIAL_BLOCKED_CLIENTS
 } from './data/barberData';
 import { DEFAULT_BASE_TIME_SLOTS, playNotificationChime, formatBarberWhatsAppUrl } from './utils/formatters';
-import { DEFAULT_PIX_CONFIG } from './utils/pix';
+import { DEFAULT_PIX_CONFIG, normalizePixConfig } from './utils/pix';
 import { findClientVipSubscription, isRegisteredClientMatch, phonesMatch, planIdToClientTier } from './utils/vipValidation';
 import {
   Crown,
@@ -369,9 +369,9 @@ export default function App() {
   const [pixConfig, setPixConfig] = useState<PixConfig>(() => {
     try {
       const saved = localStorage.getItem('imperial_pix_config');
-      return saved ? JSON.parse(saved) : DEFAULT_PIX_CONFIG;
+      return saved ? normalizePixConfig(JSON.parse(saved)) : normalizePixConfig(DEFAULT_PIX_CONFIG);
     } catch {
-      return DEFAULT_PIX_CONFIG;
+      return normalizePixConfig(DEFAULT_PIX_CONFIG);
     }
   });
 
@@ -669,7 +669,7 @@ export default function App() {
                 : prev.plans,
           }));
         }
-        if (payload.pixConfig) setPixConfig(payload.pixConfig);
+        if (payload.pixConfig) setPixConfig(normalizePixConfig(payload.pixConfig));
         if (payload.rewards) setRewards(payload.rewards);
         if (payload.specialties && payload.specialties.length > 0) setSpecialties(payload.specialties);
       },

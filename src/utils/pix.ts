@@ -13,8 +13,89 @@ export const DEFAULT_PIX_CONFIG: PixConfig = {
   bookingPaymentPolicy: 'free_or_optional',
   useCustomImage: false,
   customQrImageUrl: '',
-  customPayload: ''
+  customPayload: '',
+  specialFeeEnabled: true,
+  specialFeeAmount: 20,
+  specialFeeStartDate: '2026-12-20',
+  specialFeeEndDate: '2026-12-30',
+  specialFeeLabel: 'Taxa Especial de Reserva (20/12 a 30/12)',
+  specialFeeRequireUpfrontPix: true,
+  specialFeeExemptVip: false
 };
+
+export function normalizePixConfig(partial?: Partial<PixConfig> | null): PixConfig {
+  return {
+    ...DEFAULT_PIX_CONFIG,
+    ...(partial || {}),
+    specialFeeEnabled: partial?.specialFeeEnabled ?? DEFAULT_PIX_CONFIG.specialFeeEnabled,
+    specialFeeAmount:
+      typeof partial?.specialFeeAmount === 'number'
+        ? partial.specialFeeAmount
+        : DEFAULT_PIX_CONFIG.specialFeeAmount,
+    specialFeeStartDate:
+      typeof partial?.specialFeeStartDate === 'string'
+        ? partial.specialFeeStartDate
+        : DEFAULT_PIX_CONFIG.specialFeeStartDate,
+    specialFeeEndDate:
+      typeof partial?.specialFeeEndDate === 'string'
+        ? partial.specialFeeEndDate
+        : DEFAULT_PIX_CONFIG.specialFeeEndDate,
+    specialFeeLabel:
+      typeof partial?.specialFeeLabel === 'string'
+        ? partial.specialFeeLabel
+        : DEFAULT_PIX_CONFIG.specialFeeLabel,
+    specialFeeRequireUpfrontPix:
+      partial?.specialFeeRequireUpfrontPix ?? DEFAULT_PIX_CONFIG.specialFeeRequireUpfrontPix,
+    specialFeeExemptVip: partial?.specialFeeExemptVip ?? DEFAULT_PIX_CONFIG.specialFeeExemptVip
+  };
+}
+
+export interface SpecialDateFeeEvaluation {
+  active: boolean;
+  amount: number;
+  label: string;
+  requireUpfrontPix: boolean;
+  startDate: string;
+  endDate: string;
+}
+
+export function getSpecialDateFeeForDate(
+  dateStr: string,
+  pixConfig?: Partial<PixConfig> | null,
+  isCoveredByVip = false
+): SpecialDateFeeEvaluation {
+  const cfg = normalizePixConfig(pixConfig);
+  const startDate = (cfg.specialFeeStartDate || '').trim();
+  const endDate = (cfg.specialFeeEndDate || '').trim();
+  const amount = Math.max(0, Number(cfg.specialFeeAmount || 0));
+  const label = (cfg.specialFeeLabel || 'Taxa Especial de Data').trim();
+  const requireUpfrontPix = Boolean(cfg.specialFeeRequireUpfrontPix);
+  const exemptVip = Boolean(cfg.specialFeeExemptVip);
+
+  if (!cfg.specialFeeEnabled || amount <= 0 || !dateStr || (!startDate && !endDate)) {
+    return { active: false, amount: 0, label, requireUpfrontPix: false, startDate, endDate };
+  }
+
+  const afterStart = !startDate || dateStr >= startDate;
+  const beforeEnd = !endDate || dateStr <= endDate;
+
+  if (!afterStart || !beforeEnd) {
+    return { active: false, amount: 0, label, requireUpfrontPix: false, startDate, endDate };
+  }
+
+  if (exemptVip && isCoveredByVip) {
+    return { active: false, amount: 0, label, requireUpfrontPix: false, startDate, endDate };
+  }
+
+  return {
+    active: true,
+    amount,
+    label,
+    requireUpfrontPix,
+    startDate,
+    endDate
+  };
+}
 
 /**
  * Calculates CRC16-CCITT checksum for Pix EMV payload

@@ -28,7 +28,7 @@ export function generateDatesList(): { dateStr: string; dayOfWeek: string; dayNu
   const result = [];
   const baseDate = new Date(); // Current date
 
-  for (let i = 0; i < 14; i++) {
+  for (let i = 0; i < 30; i++) {
     const d = new Date(baseDate);
     d.setDate(baseDate.getDate() + i);
     
@@ -237,17 +237,22 @@ export function formatBarberWhatsAppMessage(appointment: {
   dateFormatted: string;
   time: string;
   price: number;
+  baseServicePrice?: number;
+  specialDateFee?: number;
   barberName?: string;
 }): string {
+  const hasSpecialFee = Boolean(appointment.specialDateFee && appointment.specialDateFee > 0);
+  const servicePriceVal = appointment.baseServicePrice ?? Math.max(0, appointment.price - (appointment.specialDateFee || 0));
   return (
     `🚨 *NOVO AGENDAMENTO CONFIRMADO - BARBEARIA IMPERADOR* 👑\n\n` +
     `💈 *Barbeiro Responsável*: ${appointment.barberName || 'NEM BARBEIRO'}\n` +
     `👤 *Cliente*: ${appointment.clientName}\n` +
     `📱 *WhatsApp do Cliente*: ${appointment.clientPhone}\n` +
-    `✂️ *Serviço Escolhido*: ${appointment.serviceName}\n` +
+    `✂️ *Serviço Escolhido*: ${appointment.serviceName}${hasSpecialFee ? ` (${formatCurrencyBRL(servicePriceVal)})` : ''}\n` +
+    (hasSpecialFee ? `✨ *Taxa Especial de Data*: + ${formatCurrencyBRL(appointment.specialDateFee!)}\n` : '') +
     `📅 *Data Agendada*: ${appointment.dateFormatted}\n` +
     `⏰ *Horário*: ${appointment.time}\n` +
-    `💰 *Valor*: ${formatCurrencyBRL(appointment.price)}\n` +
+    `💰 *Valor Total*: ${formatCurrencyBRL(appointment.price)}\n` +
     `🔖 *Código do Atendimento*: #${appointment.id}\n\n` +
     `_Notificação instantânea · Barbearia IMPERADOR (@imperador.corte11)._`
   );
@@ -263,6 +268,8 @@ export function formatBarberWhatsAppUrl(
     dateFormatted: string;
     time: string;
     price: number;
+    baseServicePrice?: number;
+    specialDateFee?: number;
     barberName?: string;
   }
 ): string {

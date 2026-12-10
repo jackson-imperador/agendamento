@@ -131,14 +131,27 @@ END:VCALENDAR`;
 
             {/* Service & Details */}
             <div className="space-y-2.5 text-xs">
-              <div className="flex items-start justify-between">
+              <div className="flex items-start justify-between gap-2">
                 <div>
                   <span className="text-[#9CA3AF] block text-[10px] uppercase tracking-wider">Serviço Agendado</span>
                   <strong className="text-sm font-bold text-[#F3F4F6]">{appointment.serviceName}</strong>
+                  {appointment.specialDateFee && appointment.specialDateFee > 0 && (
+                    <span className="block text-[11px] text-[#F59E0B] font-semibold mt-0.5">
+                      + {appointment.specialDateFeeLabel || 'Taxa Especial de Data'}:{' '}
+                      {formatCurrencyBRL(appointment.specialDateFee)}
+                    </span>
+                  )}
                 </div>
-                <span className="text-base font-extrabold text-[#FBBF24] font-mono tabular-nums">
-                  {formatCurrencyBRL(appointment.price)}
-                </span>
+                <div className="text-right shrink-0">
+                  <span className="text-base font-extrabold text-[#FBBF24] font-mono tabular-nums block">
+                    {formatCurrencyBRL(appointment.price)}
+                  </span>
+                  {appointment.specialDateFee && appointment.specialDateFee > 0 && (
+                    <span className="text-[10px] text-[#9CA3AF] font-mono block">
+                      Serviço: {formatCurrencyBRL(appointment.baseServicePrice ?? Math.max(0, appointment.price - appointment.specialDateFee))}
+                    </span>
+                  )}
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3 pt-2 border-t border-white/[0.05]">
@@ -189,6 +202,25 @@ END:VCALENDAR`;
             totalAmount={appointment.price}
             appointmentId={appointment.id}
             pixConfig={pixConfig}
+            initialPaymentType={appointment.paymentType === 'sinal' ? 'sinal' : 'total'}
+            customDepositAmount={
+              appointment.specialDateFee && appointment.specialDateFee > 0 && (appointment.baseServicePrice ?? 0) > 0
+                ? appointment.specialDateFee
+                : undefined
+            }
+            customDepositLabel={
+              appointment.specialDateFee && appointment.specialDateFee > 0
+                ? 'Taxa de Reserva (Data Especial)'
+                : undefined
+            }
+            customTotalLabel={
+              appointment.specialDateFee && appointment.specialDateFee > 0
+                ? (appointment.baseServicePrice ?? 0) > 0
+                  ? 'Total (Serviço + Taxa)'
+                  : appointment.specialDateFeeLabel || 'Taxa Especial de Reserva'
+                : undefined
+            }
+            hideSinalToggle={Boolean(appointment.coveredByVipPlan && appointment.specialDateFee)}
             alreadyPaid={appointment.pixStatus === 'paid' || appointment.paymentStatus === 'paid'}
             whatsappReceiptUrl={primaryWhatsappUrl}
             onPaymentConfirmed={(type, amount) => {
@@ -289,8 +321,11 @@ END:VCALENDAR`;
                 <p>💈 Barbeiro: <strong className="text-white">{appointment.barberName}</strong></p>
                 <p>👤 Cliente: <strong className="text-white">{appointment.clientName}</strong> ({appointment.clientPhone})</p>
                 <p>✂️ Serviço: <strong className="text-[#FBBF24]">{appointment.serviceName}</strong></p>
+                {appointment.specialDateFee && appointment.specialDateFee > 0 && (
+                  <p>✨ Taxa Especial da Data: <strong className="text-[#FBBF24]">+ {formatCurrencyBRL(appointment.specialDateFee)}</strong></p>
+                )}
                 <p>📅 Data: {appointment.dateFormatted} às {appointment.time}</p>
-                <p>💰 Valor: {formatCurrencyBRL(appointment.price)}</p>
+                <p>💰 Valor Total: {formatCurrencyBRL(appointment.price)}</p>
                 <p className="text-[10px] text-[#A7F3D0]/60 pt-1 border-t border-white/10">
                   🔖 Código: #{appointment.id}
                 </p>

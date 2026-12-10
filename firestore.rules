@@ -191,6 +191,9 @@ service cloud.firestore {
           'clientReview',
           'reviewedAt',
           'resultPhotos',
+          'baseServicePrice',
+          'specialDateFee',
+          'specialDateFeeLabel',
           'createdAt',
           'serverCreatedAt',
           'serverUpdatedAt'
@@ -223,6 +226,9 @@ service cloud.firestore {
         && (!('clientReview' in data) || (data.clientReview is string && data.clientReview.size() <= 500))
         && (!('reviewedAt' in data) || (data.reviewedAt is string && data.reviewedAt.size() <= 60))
         && (!('resultPhotos' in data) || isValidBoundedStringList(data.resultPhotos, 6))
+        && (!('baseServicePrice' in data) || (data.baseServicePrice is number && data.baseServicePrice >= 0 && data.baseServicePrice <= 50000))
+        && (!('specialDateFee' in data) || (data.specialDateFee is number && data.specialDateFee >= 0 && data.specialDateFee <= 50000))
+        && (!('specialDateFeeLabel' in data) || (data.specialDateFeeLabel is string && data.specialDateFeeLabel.size() <= 120))
         && data.createdAt is string && data.createdAt.size() <= 60
         && data.serverCreatedAt is timestamp
         && data.serverUpdatedAt is timestamp;

@@ -461,6 +461,11 @@ export const AppointmentsScreen: React.FC<AppointmentsScreenProps> = ({
                       <span className="text-xl font-black text-[#FBBF24] font-mono tabular-nums">
                         {formatCurrencyBRL(appt.price)}
                       </span>
+                      {appt.specialDateFee && appt.specialDateFee > 0 && (
+                        <span className="text-[10px] text-[#F59E0B] block font-semibold">
+                          Inclui taxa de data (+{formatCurrencyBRL(appt.specialDateFee)})
+                        </span>
+                      )}
                       <span className="text-xs text-[#9CA3AF] block font-mono">
                         {appt.durationMinutes} minutos
                       </span>
@@ -551,9 +556,16 @@ export const AppointmentsScreen: React.FC<AppointmentsScreenProps> = ({
               </div>
 
               <div className="flex items-center justify-between sm:justify-end gap-4">
-                <span className="text-base font-extrabold text-[#FBBF24] font-mono tabular-nums">
-                  {formatCurrencyBRL(appt.price)}
-                </span>
+                <div className="text-right">
+                  <span className="text-base font-extrabold text-[#FBBF24] font-mono tabular-nums block">
+                    {formatCurrencyBRL(appt.price)}
+                  </span>
+                  {appt.specialDateFee && appt.specialDateFee > 0 && (
+                    <span className="text-[10px] text-[#F59E0B] block font-semibold">
+                      Inclui taxa (+{formatCurrencyBRL(appt.specialDateFee)})
+                    </span>
+                  )}
+                </div>
                 <button
                   onClick={() => onRebookAppointment(appt)}
                   className="h-9 px-3.5 rounded-md bg-[#1D2125] hover:bg-[#25282c] border border-[#F59E0B]/30 hover:border-[#F59E0B] text-xs font-semibold text-[#F3F4F6] flex items-center gap-1.5 transition-colors"
