@@ -41,7 +41,6 @@ import {
   MessageCircle,
   Send,
   PhoneCall,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Flame,
@@ -1318,19 +1317,6 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
               </button>
             )}
 
-            {/* DIRECT SHORTCUT TO BARBEIROS & WHATSAPP */}
-            <button
-              onClick={() => setActiveTab('barbeiros')}
-              className={`flex-1 sm:flex-none h-8 sm:h-9 px-2.5 sm:px-3 rounded-lg text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1.5 transition-all shadow-sm ${
-                activeTab === 'barbeiros'
-                  ? 'bg-[#25D366] text-[#0C0D0E] font-black shadow-[0_0_12px_rgba(37,211,102,0.4)]'
-                  : 'bg-[#1D2125] hover:bg-[#25282C] text-[#86efac] border border-[#25D366]/40'
-              }`}
-            >
-              <Phone className="w-3.5 h-3.5 text-[#25D366]" />
-              <span>Barbeiros & WhatsApp</span>
-            </button>
-
             <button
               onClick={() => {
                 onResetDefaults();
@@ -1362,105 +1348,6 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
         </div>
       </div>
 
-      {/* KPI METRICS OVERVIEW STRIP - RESPONSIVE CARDS */}
-      <div className="max-w-7xl mx-auto px-2.5 sm:px-4 md:px-8 pt-3 sm:pt-6">
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3">
-          <button
-            type="button"
-            onClick={() => setActiveTab('metricas')}
-            className="p-2.5 sm:p-4 rounded-xl bg-[#151719] hover:bg-[#1a1d20] border border-white/[0.08] hover:border-[#F59E0B]/40 text-left transition-all shadow-md cursor-pointer"
-          >
-            <span className="text-[9px] sm:text-[10px] uppercase font-bold text-[#9CA3AF] block truncate">Faturamento Previsto</span>
-            <strong className="text-sm sm:text-xl font-black font-mono text-[#FBBF24] block truncate mt-0.5">
-              {formatCurrencyBRL(revenueToday)}
-            </strong>
-            <span className="text-[9px] sm:text-[10px] text-[#86efac] flex items-center gap-1 mt-0.5 truncate">
-              <TrendingUp className="w-3 h-3 shrink-0" />
-              <span>
-                {appointments.filter((a) => a.status === 'confirmed').length} confirmados
-                {appointments.some((a) => a.status === 'in_progress') && ` · ${appointments.filter((a) => a.status === 'in_progress').length} em andamento`}
-              </span>
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('servicos')}
-            className="p-2.5 sm:p-4 rounded-xl bg-[#151719] hover:bg-[#1a1d20] border border-white/[0.08] hover:border-[#F59E0B]/40 text-left transition-all shadow-md cursor-pointer"
-          >
-            <span className="text-[9px] sm:text-[10px] uppercase font-bold text-[#9CA3AF] block truncate">Serviços no Catálogo</span>
-            <strong className="text-sm sm:text-xl font-black font-mono text-[#F3F4F6] block truncate mt-0.5">
-              {localServices.length} serviços
-            </strong>
-            <span className="text-[9px] sm:text-[10px] text-[#9CA3AF] block mt-0.5 truncate">Disponíveis</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('cursos')}
-            className="p-2.5 sm:p-4 rounded-xl bg-[#151719] hover:bg-[#1a1d20] border border-white/[0.08] hover:border-[#F59E0B]/40 text-left transition-all shadow-md cursor-pointer"
-          >
-            <span className="text-[9px] sm:text-[10px] uppercase font-bold text-[#9CA3AF] block truncate">Cursos na Academia</span>
-            <strong className="text-sm sm:text-xl font-black font-mono text-[#F3F4F6] block truncate mt-0.5">
-              {localCourses.length} cursos
-            </strong>
-            <span className="text-[9px] sm:text-[10px] text-[#F59E0B] block mt-0.5 truncate">Turmas abertas</span>
-          </button>
-
-          {/* CLICKABLE BARBEIROS KPI CARD */}
-          <button
-            type="button"
-            onClick={() => setActiveTab('barbeiros')}
-            className={`p-2.5 sm:p-4 rounded-xl border text-left transition-all shadow-md cursor-pointer ${
-              activeTab === 'barbeiros'
-                ? 'bg-[#1D2125] border-[#25D366] shadow-[0_0_15px_rgba(37,211,102,0.2)]'
-                : 'bg-[#151719] hover:bg-[#1a1d20] border-white/[0.08] hover:border-[#25D366]/50'
-            }`}
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-[9px] sm:text-[10px] uppercase font-bold text-[#9CA3AF] block truncate">Barbeiros & WhatsApp</span>
-              <span className="w-2 h-2 rounded-full bg-[#25D366] animate-pulse shrink-0"></span>
-            </div>
-            <strong className="text-sm sm:text-xl font-black font-mono text-[#86efac] block truncate mt-0.5">
-              {localBarbers.length} profissionais
-            </strong>
-            <span className="text-[9px] sm:text-[10px] text-[#25D366] font-bold block mt-0.5 truncate">
-              Ver WhatsApp
-            </span>
-          </button>
-        </div>
-      </div>
-
-      {/* MOBILE SECTION SELECTOR (SMART PHONE DROPDOWN) */}
-      <div className="md:hidden max-w-7xl mx-auto px-2.5 sm:px-4 pt-3">
-        <label className="text-[10px] font-bold uppercase tracking-wider text-[#9CA3AF] block mb-1">
-          Navegar nas Seções do Painel:
-        </label>
-        <div className="relative">
-          <select
-            value={activeTab}
-            onChange={(e) => selectAdminTab(e.target.value)}
-            className="w-full h-11 pl-3.5 pr-9 bg-[#151719] border-2 border-[#F59E0B]/50 rounded-xl text-[#F3F4F6] text-xs font-bold focus:outline-none focus:ring-2 focus:ring-[#F59E0B]/30 appearance-none shadow-md"
-          >
-            <option value="agendamentos">📅 Agendamentos ({appointments.length})</option>
-            <option value="clientes">👥 Clientes & Bloqueios ({blockedClients.length > 0 ? `${blockedClients.length} bloqueados` : 'Todos'})</option>
-            <option value="barbeiros">💈 Barbeiros & Equipe (WhatsApp) ({localBarbers.length})</option>
-            <option value="servicos">✂️ Serviços & Preços ({localServices.length})</option>
-            <option value="pix">⚡ Pix & QR Code Oficial</option>
-            <option value="horarios">⏰ Horários & Escala</option>
-            <option value="metricas">📊 Faturamento & Métricas</option>
-            <option value="vip">👑 Clube VIP & Fidelidade ({localRewards.length})</option>
-            <option value="cursos">🎓 Cursos & Workshops ({localCourses.length})</option>
-            <option value="temas">🎨 Temas & Foto da Home</option>
-            <option value="galeria">🖼️ Galeria & Portfólio ({localGallery.length})</option>
-            <option value="atelier">⚙️ Dados da Barbearia</option>
-          </select>
-          <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center px-3 text-[#F59E0B]">
-            <ChevronDown className="w-4 h-4" />
-          </div>
-        </div>
-      </div>
-
       {/* DESKTOP & TABLET NAVIGATION TABS */}
       <div className="hidden md:block max-w-7xl mx-auto px-4 md:px-8 pt-4">
         <div className="flex items-center gap-2 border-b border-white/[0.08] pb-3 overflow-x-auto scrollbar-thin scrollbar-thumb-white/10">
@@ -1483,7 +1370,7 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
             return (
               <button
                 key={tab.id}
-                onClick={() => setActiveTab(tab.id)}
+                onClick={() => selectAdminTab(tab.id)}
                 className={`px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2 transition-all whitespace-nowrap shrink-0 ${
                   isActive
                     ? tab.isGreen
@@ -1513,14 +1400,31 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
         </div>
       </div>
 
-      {/* ADMIN TAB CONTENT AREA */}
-      <div className="max-w-7xl mx-auto px-2.5 sm:px-4 md:px-8 pt-4 sm:pt-6">
+      {/* ADMIN TAB CONTENT AREA (SHOWS ONLY SELECTED TAB UPFRONT) */}
+      <div className="max-w-7xl mx-auto px-2.5 sm:px-4 md:px-8 pt-3 sm:pt-5">
         {/* ========================================================================= */}
         {/* TAB: FATURAMENTO & MÉTRICAS                                              */}
         {/* ========================================================================= */}
         {activeTab === 'metricas' && (
-          <div className="space-y-6">
-            <MetricsScreen onOpenBookingQueue={() => setActiveTab('agendamentos')} />
+          <div className="space-y-5">
+            <div className="p-4 rounded-xl bg-[#151719] border border-[#F59E0B]/30 flex items-center justify-between gap-3 shadow-md">
+              <div>
+                <span className="text-[10px] uppercase font-bold text-[#9CA3AF] block">
+                  Faturamento Previsto (Agenda Atual)
+                </span>
+                <strong className="text-xl sm:text-2xl font-black font-mono text-[#FBBF24] block mt-0.5">
+                  {formatCurrencyBRL(revenueToday)}
+                </strong>
+              </div>
+              <div className="text-right text-xs text-[#86efac] flex items-center gap-1.5 font-semibold">
+                <TrendingUp className="w-4 h-4 shrink-0" />
+                <span>
+                  {appointments.filter((a) => a.status === 'confirmed').length} confirmados
+                  {appointments.some((a) => a.status === 'in_progress') && ` · ${appointments.filter((a) => a.status === 'in_progress').length} em andamento`}
+                </span>
+              </div>
+            </div>
+            <MetricsScreen onOpenBookingQueue={() => selectAdminTab('agendamentos')} />
           </div>
         )}
 
