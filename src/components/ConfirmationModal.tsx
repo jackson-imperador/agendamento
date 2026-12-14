@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { CheckCircle2, Calendar, MapPin, Share2, Download, Bell, X, Clock, Scissors, Crown, MessageCircle, Check, PhoneCall, ExternalLink, Sparkles, Paperclip, AlertCircle, QrCode } from 'lucide-react';
+import { CheckCircle2, X, Clock, Scissors, MessageCircle, Check, PhoneCall, ExternalLink, Paperclip, AlertCircle, QrCode, Copy, Calendar } from 'lucide-react';
 import { Appointment, Barber, AtelierConfig } from '../types';
 import {
   formatCurrencyBRL,
@@ -39,15 +39,14 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
   onPixPaymentConfirmed,
   onPaymentDecision
 }) => {
-  const [whatsappAlert, setWhatsappAlert] = useState(true);
-  const [copied, setCopied] = useState(false);
   const [copiedMsg, setCopiedMsg] = useState(false);
+  const [copiedPixKey, setCopiedPixKey] = useState(false);
   const [paymentDecision, setPaymentDecision] = useState<'paid_with_receipt' | 'not_paid' | null>(null);
   const [showPixCard, setShowPixCard] = useState(false);
 
   useEffect(() => {
-    setCopied(false);
     setCopiedMsg(false);
+    setCopiedPixKey(false);
     if (appointment?.clientPaymentChoice) {
       setPaymentDecision(appointment.clientPaymentChoice);
       setShowPixCard(appointment.clientPaymentChoice === 'paid_with_receipt');
@@ -93,8 +92,19 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
   const primaryWhatsappUrl = formatBarberWhatsAppUrl(primaryPhone, effectiveAppointment);
   const barberWhatsappUrl = formatBarberWhatsAppUrl(barberPhone, effectiveAppointment);
 
-  const shopName = atelierConfig?.name || 'Barbearia IMPERADOR';
-  const shopLocation = `${atelierConfig?.address || 'Rio de Janeiro'} · ${atelierConfig?.city || 'Rio de Janeiro - RJ'}`;
+  const hasSpecialFee = Boolean(appointment.specialDateFee && appointment.specialDateFee > 0);
+  const baseServiceValue =
+    appointment.baseServicePrice ??
+    (hasSpecialFee ? Math.max(0, appointment.price - (appointment.specialDateFee || 0)) : appointment.price);
+
+  const paidAmount = isVipFree
+    ? 0
+    : resolvedDecision === 'paid_with_receipt'
+    ? appointment.pixAmount && appointment.pixAmount > 0
+      ? appointment.pixAmount
+      : appointment.price
+    : 0;
+  const remainingAmount = Math.max(0, appointment.price - paidAmount);
 
   const handleSelectPaidWithReceipt = () => {
     setPaymentDecision('paid_with_receipt');
@@ -124,34 +134,6 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
     });
   };
 
-  const handleShare = () => {
-    const text = `Agendamento ${shopName} confirmado! Código: ${appointment.id} em ${appointment.dateFormatted} às ${appointment.time}. Local: ${shopLocation}.`;
-    navigator.clipboard.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2500);
-  };
-
-  const handleDownloadCalendar = () => {
-    const icsContent = `BEGIN:VCALENDAR
-VERSION:2.0
-PRODID:-//${shopName}//Agendamento VIP//PT
-BEGIN:VEVENT
-SUMMARY:${appointment.serviceName} - ${shopName}
-DESCRIPTION:Atendimento com ${appointment.barberName}. Código da reserva: ${appointment.id}
-LOCATION:${shopLocation}
-STATUS:CONFIRMED
-END:VEVENT
-END:VCALENDAR`;
-
-    const blob = new Blob([icsContent], { type: 'text/calendar;charset=utf-8' });
-    const link = document.createElement('a');
-    link.href = window.URL.createObjectURL(blob);
-    link.setAttribute('download', `Agendamento_Imperador_${appointment.id}.ics`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  };
-
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-200"
@@ -161,9 +143,6 @@ END:VCALENDAR`;
       }}
     >
       <div className="relative w-full max-w-lg max-h-full overflow-y-auto overflow-x-hidden scrollbar-none rounded-2xl bg-[#151719]/95 border border-[#F59E0B]/30 shadow-[0_20px_50px_rgba(0,0,0,0.9)]">
-        {/* Amber Luminous Backlight Glow */}
-        <div className="absolute top-0 right-0 w-80 h-80 bg-[radial-gradient(ellipse_at_top_right,rgba(245,158,11,0.18),transparent_70%)] pointer-events-none" />
-
         {/* Close Button */}
         <button
           onClick={onClose}
@@ -172,101 +151,105 @@ END:VCALENDAR`;
           <X className="w-4 h-4" />
         </button>
 
-        <div className="p-4 sm:p-6 md:p-8 space-y-4 sm:space-y-5">
-          {/* Header Status */}
-          <div className="text-center space-y-2">
-            <div className="w-14 h-14 rounded-full bg-[#F59E0B]/15 border border-[#F59E0B]/40 flex items-center justify-center text-[#F59E0B] mx-auto shadow-[0_0_24px_rgba(245,158,11,0.25)]">
-              <CheckCircle2 className="w-8 h-8" />
+        <div className="p-4 sm:p-6 space-y-4">
+          {/* Focused Appointment Confirmation Header (no shop logo or home banner) */}
+          <div className="text-center space-y-1.5 pr-6 pl-6">
+            <div className="w-11 h-11 rounded-full bg-[#F59E0B]/15 border border-[#F59E0B]/40 flex items-center justify-center text-[#F59E0B] mx-auto">
+              <CheckCircle2 className="w-6 h-6" />
             </div>
-            <span className="text-[11px] font-bold tracking-[0.08em] uppercase text-[#F59E0B] block">
-              Reserva Confirmada · Horário Reservado
-            </span>
-            <h2 className="text-2xl font-extrabold tracking-tight text-[#F3F4F6]">
-              {shopName}
+            <h2 className="text-lg sm:text-xl font-extrabold tracking-tight text-[#F3F4F6]">
+              Agendamento Confirmado
             </h2>
             <p className="text-xs text-[#9CA3AF]">
-              Seu horário das <strong className="text-[#F3F4F6]">{appointment.time}</strong> foi travado exclusivamente na sua agenda ({atelierConfig?.city || 'Rio de Janeiro - RJ'}).
+              Horário <strong className="text-[#F3F4F6]">{appointment.time}</strong> reservado na agenda.
             </p>
           </div>
 
-          {/* Luxury VIP Pass Card */}
-          <div className="relative rounded-xl bg-[#1D2125] border border-[#F59E0B]/30 p-5 space-y-4 shadow-xl">
-            <div className="flex items-center justify-between border-b border-white/[0.08] pb-3">
-              <div className="flex items-center gap-2">
-                <Crown className="w-4 h-4 text-[#F59E0B]" />
-                <span className="text-xs font-bold uppercase tracking-wider text-[#F3F4F6]">
-                  Passe de Atendimento VIP
+          {/* Clean Appointment Details Card */}
+          <div className="rounded-xl bg-[#1D2125] border border-[#F59E0B]/30 p-4 space-y-3 shadow-xl text-xs">
+            <div className="flex items-start justify-between border-b border-white/[0.08] pb-2.5 gap-2">
+              <div>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-[#F59E0B] block">
+                  Serviço
+                </span>
+                <strong className="text-sm sm:text-base font-bold text-[#F3F4F6] block">
+                  {appointment.serviceName}
+                </strong>
+                <span className="text-[11px] text-[#9CA3AF]">
+                  Valor do serviço: {appointment.coveredByVipPlan ? 'R$ 0,00 (Plano VIP)' : formatCurrencyBRL(baseServiceValue)}
+                </span>
+                {hasSpecialFee && (
+                  <span className="block text-[11px] text-[#F59E0B] font-semibold mt-0.5">
+                    + Taxa p/ marcar a vez (à parte): {formatCurrencyBRL(appointment.specialDateFee!)}
+                  </span>
+                )}
+              </div>
+              <div className="text-right shrink-0">
+                <span className="text-[10px] uppercase text-[#9CA3AF] block">Total</span>
+                <span className="text-lg font-extrabold text-[#FBBF24] font-mono tabular-nums">
+                  {formatCurrencyBRL(appointment.price)}
                 </span>
               </div>
-              <span className="text-xs font-mono font-bold text-[#FBBF24] bg-[#F59E0B]/10 px-2.5 py-0.5 rounded-sm border border-[#F59E0B]/20">
-                {appointment.id}
-              </span>
             </div>
 
-            <div className="space-y-2.5 text-xs">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <span className="text-[#9CA3AF] block text-[10px] uppercase tracking-wider">Serviço Agendado</span>
-                  <strong className="text-sm font-bold text-[#F3F4F6]">{appointment.serviceName}</strong>
-                  {appointment.specialDateFee && appointment.specialDateFee > 0 && (
-                    <span className="block text-[11px] text-[#F59E0B] font-semibold mt-0.5">
-                      + Taxa p/ marcar a vez (à parte, não abate o serviço):{' '}
-                      {formatCurrencyBRL(appointment.specialDateFee)}
-                    </span>
-                  )}
-                </div>
-                <div className="text-right shrink-0">
-                  <span className="text-base font-extrabold text-[#FBBF24] font-mono tabular-nums block">
-                    {formatCurrencyBRL(appointment.price)}
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <span className="text-[#9CA3AF] block text-[10px] uppercase tracking-wider">Data e Horário</span>
+                <strong className="text-[#F3F4F6] flex items-center gap-1 mt-0.5 font-mono">
+                  <Calendar className="w-3.5 h-3.5 text-[#F59E0B] shrink-0" />
+                  <span>{appointment.dateFormatted} · {appointment.time}</span>
+                </strong>
+              </div>
+              <div>
+                <span className="text-[#9CA3AF] block text-[10px] uppercase tracking-wider">Barbeiro</span>
+                <strong className="text-[#F3F4F6] flex items-center gap-1 mt-0.5">
+                  <Scissors className="w-3.5 h-3.5 text-[#F59E0B] shrink-0" />
+                  <span>{appointment.barberName}</span>
+                </strong>
+              </div>
+            </div>
+
+            {/* Paid vs To Pay Breakdown */}
+            <div className="grid grid-cols-2 gap-2 pt-2 border-t border-white/[0.06]">
+              <div className="p-2 rounded-lg bg-[#111913] border border-[#25D366]/25">
+                <span className="text-[10px] uppercase font-bold text-[#86efac] block">Valor Pago (Pix)</span>
+                <strong className="text-sm font-black font-mono text-[#86efac]">
+                  {formatCurrencyBRL(paidAmount)}
+                </strong>
+              </div>
+              <div className="p-2 rounded-lg bg-[#1c1610] border border-[#F59E0B]/30">
+                <span className="text-[10px] uppercase font-bold text-[#FBBF24] block">Valor a Pagar</span>
+                <strong className="text-sm font-black font-mono text-[#FBBF24]">
+                  {formatCurrencyBRL(remainingAmount)}
+                </strong>
+              </div>
+            </div>
+
+            {/* Pix Key / Number */}
+            {appointment.price > 0 && pixConfig?.key && (
+              <div className="pt-2 border-t border-white/[0.06] flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <span className="text-[10px] uppercase font-bold text-[#9CA3AF] block">
+                    Número / Chave Pix ({pixConfig.keyType === 'phone' ? 'Celular' : pixConfig.keyType.toUpperCase()}):
                   </span>
-                  {appointment.specialDateFee && appointment.specialDateFee > 0 && (
-                    <span className="text-[10px] text-[#9CA3AF] font-mono block">
-                      Serviço: {formatCurrencyBRL(appointment.baseServicePrice ?? Math.max(0, appointment.price - appointment.specialDateFee))} · Taxa à parte: {formatCurrencyBRL(appointment.specialDateFee)}
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3 pt-2 border-t border-white/[0.05]">
-                <div>
-                  <span className="text-[#9CA3AF] block text-[10px] uppercase tracking-wider">Barbeiro Responsável</span>
-                  <strong className="text-[#F3F4F6] flex items-center gap-1 mt-0.5">
-                    <Scissors className="w-3 h-3 text-[#F59E0B]" />
-                    {appointment.barberName}
+                  <strong className="font-mono text-xs text-[#FBBF24] break-all">
+                    {pixConfig.key}
                   </strong>
                 </div>
-                <div>
-                  <span className="text-[#9CA3AF] block text-[10px] uppercase tracking-wider">Data & Horário</span>
-                  <strong className="text-[#F3F4F6] flex items-center gap-1 mt-0.5 font-mono">
-                    <Clock className="w-3 h-3 text-[#F59E0B]" />
-                    {appointment.dateFormatted} às {appointment.time}
-                  </strong>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard.writeText(pixConfig.key);
+                    setCopiedPixKey(true);
+                    setTimeout(() => setCopiedPixKey(false), 2500);
+                  }}
+                  className="px-2.5 py-1.5 rounded-md bg-[#151719] hover:bg-[#25292e] border border-[#F59E0B]/40 text-[#FBBF24] text-[11px] font-bold flex items-center gap-1 shrink-0"
+                >
+                  {copiedPixKey ? <Check className="w-3 h-3 text-[#25D366]" /> : <Copy className="w-3 h-3" />}
+                  <span>{copiedPixKey ? 'Copiado!' : 'Copiar Pix'}</span>
+                </button>
               </div>
-
-              <div className="pt-2 border-t border-white/[0.05] flex items-center gap-1.5 text-[#9CA3AF]">
-                <MapPin className="w-3.5 h-3.5 text-[#F59E0B] shrink-0" />
-                <span className="text-[11px]">{shopLocation} · Instagram {atelierConfig?.instagram || '@imperador.corte11'}</span>
-              </div>
-            </div>
-
-            <div className="pt-2 border-t border-white/[0.08] flex flex-col items-center">
-              <div className="h-9 w-full flex items-center justify-between px-3 opacity-70">
-                {[...Array(38)].map((_, i) => (
-                  <div
-                    key={i}
-                    className="h-full bg-[#E3E2E3]"
-                    style={{
-                      width: i % 3 === 0 ? '3px' : i % 2 === 0 ? '1.5px' : '1px',
-                      opacity: i % 5 === 0 ? 0.9 : 0.6
-                    }}
-                  />
-                ))}
-              </div>
-              <span className="text-[10px] font-mono text-[#9CA3AF] tracking-widest mt-1">
-                {appointment.id} · APRESENTE NO CHECK-IN
-              </span>
-            </div>
+            )}
           </div>
 
           {/* STEP POST-CONFIRMATION: PAYMENT CONFIRMATION (PAID + RECEIPT VS NOT PAID) */}
@@ -418,25 +401,6 @@ END:VCALENDAR`;
             />
           )}
 
-          {/* Action Strip: Calendar Export & Share */}
-          <div className="grid grid-cols-2 gap-2.5">
-            <button
-              onClick={handleDownloadCalendar}
-              className="h-10 px-3 rounded-md bg-[#1D2125] hover:bg-[#25292e] text-[#F3F4F6] text-xs font-semibold flex items-center justify-center gap-1.5 border border-white/10 transition-colors"
-            >
-              <Download className="w-3.5 h-3.5 text-[#F59E0B]" />
-              <span>Salvar na Agenda</span>
-            </button>
-
-            <button
-              onClick={handleShare}
-              className="h-10 px-3 rounded-md bg-[#1D2125] hover:bg-[#25292e] text-[#F3F4F6] text-xs font-semibold flex items-center justify-center gap-1.5 border border-white/10 transition-colors"
-            >
-              <Share2 className="w-3.5 h-3.5 text-[#F59E0B]" />
-              <span>{copied ? 'Copiado!' : 'Compartilhar'}</span>
-            </button>
-          </div>
-
           {/* Direct WhatsApp Instant Dispatch Banner */}
           <div className="p-4 rounded-xl bg-gradient-to-b from-[#142318] to-[#0c160f] border-2 border-[#25D366] text-xs space-y-3 shadow-[0_0_25px_rgba(37,211,102,0.15)] animate-in fade-in">
             <div className="flex items-center justify-between border-b border-[#25D366]/20 pb-2.5">
@@ -446,7 +410,6 @@ END:VCALENDAR`;
                   <span className="relative inline-flex rounded-full h-3 w-3 bg-[#25D366]"></span>
                 </span>
                 <strong className="text-[#86efac] font-black text-xs uppercase tracking-wide flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-[#25D366]" />
                   <span>Notificar no WhatsApp</span>
                 </strong>
               </div>
@@ -459,19 +422,16 @@ END:VCALENDAR`;
             {/* Recipient info */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between bg-[#0C0D0E]/80 p-3 rounded-lg border border-[#25D366]/30 gap-2">
               <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-full bg-[#25D366]/20 text-[#25D366] flex items-center justify-center font-bold shrink-0 border border-[#25D366]/40">
-                  <MessageCircle className="w-5 h-5" />
+                <div className="w-9 h-9 rounded-full bg-[#25D366]/20 text-[#25D366] flex items-center justify-center font-bold shrink-0 border border-[#25D366]/40">
+                  <MessageCircle className="w-4 h-4" />
                 </div>
                 <div>
                   <span className="text-[10px] uppercase font-bold text-[#9CA3AF] block">
-                    {destination === 'barber' ? 'WhatsApp do Barbeiro' : 'WhatsApp Principal (Dono / Recepção)'}
+                    {destination === 'barber' ? `Barbeiro: ${appointment.barberName}` : 'WhatsApp do Agendamento'}
                   </span>
-                  <strong className="text-sm text-[#F3F4F6] block leading-tight">
-                    {destination === 'barber' ? appointment.barberName : shopName}
-                  </strong>
                   <span className="text-xs text-[#25D366] font-mono font-bold flex items-center gap-1 mt-0.5">
                     <PhoneCall className="w-3.5 h-3.5" />
-                    Destino: {primaryPhone}
+                    {primaryPhone}
                   </span>
                 </div>
               </div>
@@ -577,25 +537,6 @@ END:VCALENDAR`;
                 )}
               </div>
             )}
-          </div>
-
-          {/* WhatsApp Reminder Toggle */}
-          <div className="flex items-center justify-between bg-[#121314] px-3.5 py-2.5 rounded-md border border-white/[0.05] text-xs">
-            <div className="flex items-center gap-2 text-[#9CA3AF]">
-              <Bell className="w-4 h-4 text-[#F59E0B]" />
-              <span>Lembrete no WhatsApp 2h antes</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setWhatsappAlert(!whatsappAlert)}
-              className={`w-9 h-5 rounded-full transition-colors relative p-0.5 ${
-                whatsappAlert ? 'bg-[#F59E0B]' : 'bg-[#292A2B]'
-              }`}
-            >
-              <div className={`w-4 h-4 rounded-full bg-[#0C0D0E] transition-transform ${
-                whatsappAlert ? 'translate-x-4' : 'translate-x-0'
-              }`} />
-            </button>
           </div>
 
           {/* Primary View Action */}

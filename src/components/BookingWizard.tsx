@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { Scissors, Sparkles, Check, ChevronRight, Clock, Star, Calendar, ShieldCheck, UserCheck, Lock, AlertCircle, Ban, AlertTriangle, ShieldAlert, Users, UserPlus, Phone, ArrowRight, Eye, EyeOff } from 'lucide-react';
+import { Scissors, Sparkles, Check, ChevronRight, Clock, Star, Calendar, ShieldCheck, UserCheck, Lock, AlertCircle, Ban, AlertTriangle, ShieldAlert, Users, UserPlus, Phone, ArrowRight, Eye, EyeOff, Copy } from 'lucide-react';
 import { Barber, Service, Appointment, BlockedSlot, SlotAvailability, ClientUser, BlockedClient, VipSubscriber, VipClubConfig } from '../types';
 import { SERVICES_CATALOG, MASTER_BARBERS, DEFAULT_VIP_PLANS, INITIAL_CLIENT_USER } from '../data/barberData';
 import { formatCurrencyBRL, generateDatesList, computeSlotAvailability, countClientsAhead, DEFAULT_BASE_TIME_SLOTS, formatBrazilPhone } from '../utils/formatters';
@@ -17,6 +17,7 @@ interface BookingWizardProps {
   preselectedDate?: string;
   preselectedTime?: string;
   preselectNonce?: number;
+  onStepChange?: (step: number) => void;
   onBookingConfirmed: (appointment: Appointment) => void;
   onOpenServiceDetails?: (service: Service) => void;
   onRequireAuthForBooking?: (serviceId?: string) => void;
@@ -42,6 +43,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   preselectedDate,
   preselectedTime,
   preselectNonce = 0,
+  onStepChange,
   onBookingConfirmed,
   onOpenServiceDetails,
   onRequireAuthForBooking,
@@ -69,6 +71,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
     return 'presencial';
   });
   const [isPixPaid, setIsPixPaid] = useState<boolean>(false);
+  const [copiedPixKeySummary, setCopiedPixKeySummary] = useState<boolean>(false);
   // Wizard state (logged-out visitors always stay at Step 1 until authenticated)
   const [currentStep, setCurrentStep] = useState<number>(() => {
     if (!currentUser) return 1;
@@ -77,6 +80,10 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
     if (preselectedServiceId) return 2;
     return 1;
   });
+
+  useEffect(() => {
+    onStepChange?.(currentStep);
+  }, [currentStep, onStepChange]);
 
   const [selectedService, setSelectedService] = useState<Service>(() => {
     return (
@@ -1258,63 +1265,67 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
           )}
 
           {/* STEP 4: SUMMARY & CONFIRMATION */}
-          {currentStep === 4 && (
-            <div className="space-y-6">
-              {/* Summary Card with Amber Rim */}
-              <div className="relative p-5 rounded-lg bg-[#1D2125] border border-[#F59E0B]/40 shadow-[0_12px_32px_-8px_rgba(0,0,0,0.8)] overflow-hidden">
-                <div className="absolute top-0 right-0 w-48 h-48 bg-[#F59E0B]/10 rounded-full blur-2xl pointer-events-none" />
+          {currentStep === 4 && (() => {
+            const depositPercent = pixConfig.depositPercentage || 50;
+            const standardDeposit = pixConfig.fixedDepositAmount || totalBookingAmount * (depositPercent / 100);
+            const selectedPixPayNow =
+              isCoveredByActiveVip && specialFeeAmount === 0
+                ? 0
+                : isCoveredByActiveVip && specialFeeAmount > 0
+                ? specialFeeAmount
+                : paymentOption === 'pix-sinal'
+                ? specialFeeAmount > 0
+                  ? specialFeeAmount
+                  : standardDeposit
+                : paymentOption === 'pix-total'
+                ? totalBookingAmount
+                : 0;
+            const amountPaidNow = isPixPaid ? selectedPixPayNow : 0;
+            const amountToPay = Math.max(0, totalBookingAmount - amountPaidNow);
+            const selectedDateLabel = datesList.find((d) => d.dateStr === selectedDate)?.label || selectedDate;
 
-                <div className="flex items-start justify-between border-b border-white/[0.08] pb-4 gap-3">
+            return (
+            <div className="space-y-5">
+              {/* Clean Appointment-Only Review Card */}
+              <div className="relative p-4 sm:p-5 rounded-xl bg-[#1D2125] border border-[#F59E0B]/40 shadow-[0_12px_32px_-8px_rgba(0,0,0,0.8)] space-y-4">
+                <div className="flex items-start justify-between border-b border-white/[0.08] pb-3.5 gap-3">
                   <div>
                     <span className="text-[11px] font-bold uppercase tracking-widest text-[#F59E0B]">
-                      Resumo da Reserva VIP
+                      Revisão do Agendamento
                     </span>
-                    <h2 className="text-xl font-extrabold text-[#F3F4F6] mt-0.5">
+                    <h2 className="text-lg sm:text-xl font-extrabold text-[#F3F4F6] mt-0.5">
                       {selectedService.name}
                     </h2>
                     <p className="text-xs text-[#9CA3AF] mt-0.5">
-                      Duração estimada: {selectedService.durationMinutes} minutos · Barbearia IMPERADOR · Rio de Janeiro
+                      Duração: {selectedService.durationMinutes} min
                     </p>
                   </div>
                   <div className="text-right shrink-0">
-                    <span className="text-xs text-[#9CA3AF] block">
-                      {specialFeeAmount > 0 ? 'Total (Serviço + Taxa à parte)' : 'Valor do Serviço'}
+                    <span className="text-[11px] text-[#9CA3AF] block">
+                      {specialFeeAmount > 0 ? 'Total Geral' : 'Valor do Serviço'}
                     </span>
                     <span className="text-2xl font-extrabold text-[#FBBF24] font-mono tabular-nums">
-                      {formatCurrencyBRL(specialFeeAmount > 0 ? totalBookingAmount : selectedService.price)}
+                      {formatCurrencyBRL(totalBookingAmount)}
                     </span>
-                    {specialFeeAmount > 0 && (
-                      <div className="text-[11px] text-[#d8c3ad] font-mono mt-0.5 space-y-0.5">
-                        <span className="block">
-                          Serviço: {isCoveredByActiveVip ? 'R$ 0,00 (VIP)' : formatCurrencyBRL(selectedService.price)}
-                        </span>
-                        <span className="block text-[#F59E0B]">
-                          + Taxa p/ marcar a vez (à parte): {formatCurrencyBRL(specialFeeAmount)}
-                        </span>
-                      </div>
-                    )}
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 py-4 text-xs">
-                  <div className="flex items-center gap-3">
-                    <div className="w-9 h-9 rounded-md bg-[#151719] border border-white/[0.08] flex items-center justify-center text-[#F59E0B]">
-                      <Calendar className="w-4 h-4" />
-                    </div>
+                {/* Core Appointment Details Grid */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <div className="p-3 rounded-lg bg-[#151719] border border-white/[0.07] flex items-center gap-3">
+                    <Calendar className="w-4 h-4 text-[#F59E0B] shrink-0" />
                     <div>
-                      <span className="text-[#9CA3AF] block text-[11px] uppercase tracking-wider">Data & Horário</span>
+                      <span className="text-[#9CA3AF] block text-[10px] uppercase tracking-wider">Data e Horário</span>
                       <strong className="text-[#F3F4F6] font-mono text-sm">
-                        {datesList.find((d) => d.dateStr === selectedDate)?.label || selectedDate} às {selectedTime}
+                        {selectedDateLabel} · {selectedTime}
                       </strong>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-3">
-                    <div className="w-9 h-9 rounded-md bg-[#151719] border border-white/[0.08] flex items-center justify-center text-[#F59E0B]">
-                      <Star className="w-4 h-4" />
-                    </div>
+                  <div className="p-3 rounded-lg bg-[#151719] border border-white/[0.07] flex items-center gap-3">
+                    <Star className="w-4 h-4 text-[#F59E0B] shrink-0" />
                     <div>
-                      <span className="text-[#9CA3AF] block text-[11px] uppercase tracking-wider">Barbeiro Responsável</span>
+                      <span className="text-[#9CA3AF] block text-[10px] uppercase tracking-wider">Barbeiro</span>
                       <strong className="text-[#F3F4F6] text-sm">
                         {selectedBarber ? selectedBarber.name : 'Qualquer Barbeiro Disponível'}
                       </strong>
@@ -1322,71 +1333,113 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                   </div>
                 </div>
 
+                {/* Financial Breakdown: Service Price, Fee (if any), Paid vs To Pay */}
+                <div className="p-3.5 rounded-lg bg-[#151719] border border-white/[0.07] space-y-2 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[#9CA3AF]">Valor do serviço ({selectedService.name}):</span>
+                    <strong className="font-mono text-[#F3F4F6]">
+                      {isCoveredByActiveVip ? 'R$ 0,00 (Plano VIP)' : formatCurrencyBRL(selectedService.price)}
+                    </strong>
+                  </div>
+
+                  {specialFeeAmount > 0 && (
+                    <div className="flex items-center justify-between text-[#FBBF24]">
+                      <span>Taxa p/ marcar a vez (à parte, não abate o serviço):</span>
+                      <strong className="font-mono">+ {formatCurrencyBRL(specialFeeAmount)}</strong>
+                    </div>
+                  )}
+
+                  <div className="pt-2 border-t border-white/[0.06] grid grid-cols-2 gap-2">
+                    <div className="p-2.5 rounded-md bg-[#111913] border border-[#25D366]/25">
+                      <span className="text-[10px] uppercase font-bold text-[#86efac] block">Valor Pago (Pix)</span>
+                      <strong className="text-sm font-black font-mono text-[#86efac]">
+                        {formatCurrencyBRL(amountPaidNow)}
+                      </strong>
+                    </div>
+                    <div className="p-2.5 rounded-md bg-[#1c1610] border border-[#F59E0B]/30">
+                      <span className="text-[10px] uppercase font-bold text-[#FBBF24] block">Valor a Pagar</span>
+                      <strong className="text-sm font-black font-mono text-[#FBBF24]">
+                        {formatCurrencyBRL(amountToPay)}
+                      </strong>
+                    </div>
+                  </div>
+
+                  {totalBookingAmount > 0 && (
+                    <div className="pt-2 border-t border-white/[0.06] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <span className="text-[10px] uppercase font-bold text-[#9CA3AF] block">
+                          Chave / Número do Pix ({pixConfig.keyType === 'phone' ? 'Celular' : pixConfig.keyType.toUpperCase()}):
+                        </span>
+                        <strong className="font-mono text-xs text-[#FBBF24] break-all">
+                          {pixConfig.key}
+                        </strong>
+                        {pixConfig.merchantName && (
+                          <span className="text-[10px] text-[#9CA3AF] block">
+                            Titular: {pixConfig.merchantName}
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard.writeText(pixConfig.key);
+                          setCopiedPixKeySummary(true);
+                          setTimeout(() => setCopiedPixKeySummary(false), 2500);
+                        }}
+                        className="px-3 py-1.5 rounded-md bg-[#1D2125] hover:bg-[#25292e] border border-[#F59E0B]/40 text-[#FBBF24] text-[11px] font-bold flex items-center gap-1.5 shrink-0 self-start sm:self-center"
+                      >
+                        {copiedPixKeySummary ? <Check className="w-3.5 h-3.5 text-[#25D366]" /> : <Copy className="w-3.5 h-3.5" />}
+                        <span>{copiedPixKeySummary ? 'Pix Copiado!' : 'Copiar Pix'}</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+
                 {/* Visual VIP Plan Coverage Banner */}
                 {bookingVipValidation.hasActivePlan && (
-                  <div className="pt-3 border-t border-white/[0.06]">
+                  <div className="pt-1">
                     <VipValidationBadge validation={bookingVipValidation} />
                   </div>
                 )}
-
               </div>
 
               {/* Mandatory Registered Client Gate + Ultra-Fast Inline Registration */}
               {currentUser ? (
-                <div className="space-y-4">
-                  <div className="bg-[#142318] border border-[#25D366]/35 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs animate-in fade-in">
-                    <div className="flex items-center gap-3">
-                      <div className="w-9 h-9 rounded-full bg-[#25D366]/20 border border-[#25D366]/40 flex items-center justify-center text-[#25D366] font-bold shrink-0">
-                        <ShieldCheck className="w-4 h-4" />
-                      </div>
-                      <div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <strong className="text-[#86efac] font-bold">
-                            Cliente Cadastrado: {currentUser.name}
-                          </strong>
-                          <span className="text-[10px] bg-[#F59E0B]/20 text-[#F59E0B] px-2 py-0.5 rounded font-mono font-bold">
-                            {bookingVipValidation.hasActivePlan
-                              ? `VIP ${bookingVipValidation.planName}`
-                              : 'Cliente Cadastrado'}
-                          </span>
-                        </div>
-                        <span className="text-[11px] text-[#A7F3D0]/80 block mt-0.5">
-                          WhatsApp: <strong className="font-mono text-white">{currentUser.phone}</strong> · Código: {currentUser.memberCode}
-                        </span>
+                <div className="space-y-3">
+                  <div className="bg-[#142318] border border-[#25D366]/35 rounded-xl px-4 py-3 flex items-center justify-between gap-3 text-xs">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <ShieldCheck className="w-4 h-4 text-[#25D366] shrink-0" />
+                      <div className="min-w-0 truncate">
+                        <strong className="text-[#86efac] font-bold">{currentUser.name}</strong>
+                        <span className="text-[#A7F3D0]/80 font-mono ml-2">· {currentUser.phone}</span>
                       </div>
                     </div>
-
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span className="text-[10px] font-bold text-[#86efac] uppercase bg-[#25D366]/10 px-2.5 py-1 rounded border border-[#25D366]/20">
-                        Cadastro Liberado
-                      </span>
-                      {onLogoutClient && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onLogoutClient();
-                            setClientName('');
-                            setClientPhone('');
-                            setQuickAuthError(null);
-                          }}
-                          className="text-[11px] text-[#9CA3AF] hover:text-white underline underline-offset-2 px-1.5 py-1"
-                        >
-                          Trocar conta
-                        </button>
-                      )}
-                    </div>
+                    {onLogoutClient && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onLogoutClient();
+                          setClientName('');
+                          setClientPhone('');
+                          setQuickAuthError(null);
+                        }}
+                        className="text-[11px] text-[#9CA3AF] hover:text-white underline underline-offset-2 shrink-0"
+                      >
+                        Trocar conta
+                      </button>
+                    )}
                   </div>
 
                   <div>
                     <label className="text-[11px] font-bold tracking-[0.08em] uppercase text-[#9CA3AF] block mb-1.5">
-                      Observações ou Preferências de Estilo (Opcional)
+                      Observações (Opcional)
                     </label>
                     <input
                       type="text"
                       value={clientNotes}
                       onChange={(e) => setClientNotes(e.target.value)}
-                      placeholder="Ex: Não aparar muito o topo, toalha extra quente, degradê na zero..."
-                      className="w-full h-[50px] px-3.5 bg-[#151719] border border-white/[0.09] rounded-md text-base sm:text-sm text-[#F3F4F6] focus:outline-none focus:border-[#F59E0B] focus:ring-2 focus:ring-[#F59E0B]/20 transition-all"
+                      placeholder="Ex: Degradê na zero, não aparar muito o topo..."
+                      className="w-full h-[46px] px-3.5 bg-[#151719] border border-white/[0.09] rounded-md text-base sm:text-sm text-[#F3F4F6] focus:outline-none focus:border-[#F59E0B] focus:ring-2 focus:ring-[#F59E0B]/20 transition-all"
                     />
                   </div>
                 </div>
@@ -1935,14 +1988,6 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                 )}
               </div>
 
-              {/* VIP Guarantee */}
-              <div className="flex items-center gap-2.5 text-xs text-[#9CA3AF] bg-[#121314] p-3 rounded-md border border-white/[0.05]">
-                <ShieldCheck className="w-4 h-4 text-[#F59E0B] shrink-0" />
-                <span>
-                  Cancelamento ou remarcação gratuita em até 2 horas antes do atendimento. Pontos do Clube VIP creditados automaticamente no check-out.
-                </span>
-              </div>
-
               {/* Blocked Client Restriction Banner */}
               {isClientBlocked && (
                 <div className="p-4 rounded-xl bg-red-950/70 border border-red-500/60 text-red-200 space-y-2 animate-in fade-in duration-200">
@@ -2044,7 +2089,8 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                 </button>
               </div>
             </div>
-          )}
+            );
+          })()}
         </div>
       </div>
     </div>

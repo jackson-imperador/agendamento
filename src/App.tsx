@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
 import { doc, getDoc } from 'firebase/firestore';
@@ -32,23 +32,49 @@ import {
   createClientPhotoInCloud,
 } from './services/firestoreSync';
 import { Header } from './components/Header';
-import { SharePhonesModal } from './components/SharePhonesModal';
 import { BookingWizard } from './components/BookingWizard';
 import { BarbersScreen } from './components/BarbersScreen';
 import { ServicesScreen, ServiceDetailModal } from './components/ServicesScreen';
-import { CoursesScreen } from './components/CoursesScreen';
-import { VipClubScreen } from './components/VipClubScreen';
-import { AppointmentsScreen } from './components/AppointmentsScreen';
-import { GalleryScreen } from './components/GalleryScreen';
-import { MetricsScreen } from './components/MetricsScreen';
-import { AdminPortalScreen } from './components/AdminPortalScreen';
-import { BarberPortalScreen } from './components/BarberPortalScreen';
 import { AuthModal } from './components/AuthModal';
 import { ConfirmationModal } from './components/ConfirmationModal';
 import { MobileDeviceFrame } from './components/MobileDeviceFrame';
 import { AtelierFooter } from './components/AtelierFooter';
 import { MobileBottomNav } from './components/MobileBottomNav';
-import { ClientProfileScreen } from './components/ClientProfileScreen';
+
+const SharePhonesModal = lazy(() =>
+  import('./components/SharePhonesModal').then((m) => ({ default: m.SharePhonesModal }))
+);
+const CoursesScreen = lazy(() =>
+  import('./components/CoursesScreen').then((m) => ({ default: m.CoursesScreen }))
+);
+const VipClubScreen = lazy(() =>
+  import('./components/VipClubScreen').then((m) => ({ default: m.VipClubScreen }))
+);
+const AppointmentsScreen = lazy(() =>
+  import('./components/AppointmentsScreen').then((m) => ({ default: m.AppointmentsScreen }))
+);
+const GalleryScreen = lazy(() =>
+  import('./components/GalleryScreen').then((m) => ({ default: m.GalleryScreen }))
+);
+const MetricsScreen = lazy(() =>
+  import('./components/MetricsScreen').then((m) => ({ default: m.MetricsScreen }))
+);
+const AdminPortalScreen = lazy(() =>
+  import('./components/AdminPortalScreen').then((m) => ({ default: m.AdminPortalScreen }))
+);
+const BarberPortalScreen = lazy(() =>
+  import('./components/BarberPortalScreen').then((m) => ({ default: m.BarberPortalScreen }))
+);
+const ClientProfileScreen = lazy(() =>
+  import('./components/ClientProfileScreen').then((m) => ({ default: m.ClientProfileScreen }))
+);
+
+const PortalLoadingFallback = () => (
+  <div className="min-h-[40vh] w-full bg-[#0C0D0E] text-[#E3E2E3] flex flex-col items-center justify-center p-8 gap-3">
+    <div className="w-8 h-8 rounded-full border-2 border-[#F59E0B]/30 border-t-[#F59E0B] animate-spin" />
+    <span className="text-xs font-bold uppercase tracking-wider text-[#9CA3AF]">Carregando...</span>
+  </div>
+);
 import {
   Appointment,
   Service,
@@ -139,6 +165,7 @@ export default function App() {
   // Clear role separation: 'client' (Public Storefront) vs 'barber' (Master Collaborator Portal) vs 'admin' (Owner Management Portal)
   const [userRole, setUserRole] = useState<UserRole>('client');
   const [currentTab, setCurrentTab] = useState<string>('booking');
+  const [bookingStep, setBookingStep] = useState<number>(1);
   const [isMobileFrame, setIsMobileFrame] = useState<boolean>(false);
   const [adminInitialTab, setAdminInitialTab] = useState<string>('agendamentos');
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(() => auth.currentUser);
@@ -1616,7 +1643,7 @@ export default function App() {
     isBootstrappedAdminEmail(firebaseUser.email)
   ) {
     return (
-      <>
+      <Suspense fallback={<div className="min-h-screen bg-[#0C0D0E] flex items-center justify-center"><PortalLoadingFallback /></div>}>
         <AdminPortalScreen
           onExitAdmin={() => {
             setUserRole('client');
@@ -1664,12 +1691,14 @@ export default function App() {
           cloudSyncError={cloudSyncError}
           onForceSyncAllToCloud={handleForceSyncAllToCloud}
         />
-        <SharePhonesModal
-          isOpen={isShareModalOpen}
-          onClose={() => setIsShareModalOpen(false)}
-          brandName={atelierConfig.name}
-        />
-      </>
+        {isShareModalOpen && (
+          <SharePhonesModal
+            isOpen={isShareModalOpen}
+            onClose={() => setIsShareModalOpen(false)}
+            brandName={atelierConfig.name}
+          />
+        )}
+      </Suspense>
     );
   }
 
@@ -1678,7 +1707,7 @@ export default function App() {
   // =========================================================================
   if (userRole === 'barber' && loggedBarber) {
     return (
-      <>
+      <Suspense fallback={<div className="min-h-screen bg-[#0C0D0E] flex items-center justify-center"><PortalLoadingFallback /></div>}>
         <BarberPortalScreen
           currentBarber={loggedBarber}
           onExit={() => {
@@ -1705,12 +1734,14 @@ export default function App() {
           onSendClientPhoto={handleSendClientPhoto}
           onOpenShareModal={() => setIsShareModalOpen(true)}
         />
-        <SharePhonesModal
-          isOpen={isShareModalOpen}
-          onClose={() => setIsShareModalOpen(false)}
-          brandName={atelierConfig.name}
-        />
-      </>
+        {isShareModalOpen && (
+          <SharePhonesModal
+            isOpen={isShareModalOpen}
+            onClose={() => setIsShareModalOpen(false)}
+            brandName={atelierConfig.name}
+          />
+        )}
+      </Suspense>
     );
   }
 
@@ -1810,51 +1841,53 @@ export default function App() {
                 >
                   {currentTab === 'booking' && (
                     <div className="space-y-4">
-                      {/* Mobile Entrance Hero Card */}
-                      <div className="relative rounded-2xl overflow-hidden border border-white/[0.08] bg-black group shadow-xl">
-                        <div className="h-36 w-full relative overflow-hidden bg-black">
-                          {atelierConfig.heroImageFit === 'contain' && (
+                      {/* Mobile Entrance Hero Card (only shown on Step 1 home view) */}
+                      {bookingStep === 1 && !confirmedAppointment && (
+                        <div className="relative rounded-2xl overflow-hidden border border-white/[0.08] bg-black group shadow-xl">
+                          <div className="h-36 w-full relative overflow-hidden bg-black">
+                            {atelierConfig.heroImageFit === 'contain' && (
+                              <img
+                                src={atelierConfig.heroImageUrl}
+                                alt=""
+                                aria-hidden="true"
+                                className="absolute inset-0 w-full h-full object-cover blur-md opacity-30 scale-125"
+                              />
+                            )}
                             <img
                               src={atelierConfig.heroImageUrl}
-                              alt=""
-                              aria-hidden="true"
-                              className="absolute inset-0 w-full h-full object-cover blur-md opacity-30 scale-125"
+                              alt="Entrada do Atelier"
+                              className={`relative z-10 w-full h-full ${
+                                atelierConfig.heroImageFit === 'contain' ? 'object-contain' : 'object-cover'
+                              } ${
+                                atelierConfig.heroImagePosition === 'top'
+                                  ? 'object-top'
+                                  : atelierConfig.heroImagePosition === 'bottom'
+                                  ? 'object-bottom'
+                                  : 'object-center'
+                              }`}
+                              onError={(e) => {
+                                (e.currentTarget as HTMLImageElement).src =
+                                  'https://images.unsplash.com/photo-1585747860715-2ba37e788b70?auto=format&fit=crop&w=1600&q=80';
+                              }}
                             />
-                          )}
-                          <img
-                            src={atelierConfig.heroImageUrl}
-                            alt="Entrada do Atelier"
-                            className={`relative z-10 w-full h-full ${
-                              atelierConfig.heroImageFit === 'contain' ? 'object-contain' : 'object-cover'
-                            } ${
-                              atelierConfig.heroImagePosition === 'top'
-                                ? 'object-top'
-                                : atelierConfig.heroImagePosition === 'bottom'
-                                ? 'object-bottom'
-                                : 'object-center'
-                            }`}
-                            onError={(e) => {
-                              (e.currentTarget as HTMLImageElement).src =
-                                'https://images.unsplash.com/photo-1585747860715-2ba37e788b70?auto=format&fit=crop&w=1600&q=80';
-                            }}
-                          />
-                          <div className="absolute inset-0 z-20 bg-gradient-to-t from-[#0C0D0E] via-[#0C0D0E]/60 to-transparent pointer-events-none" />
-                          
-                          <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5 bg-[#0C0D0E]/80 backdrop-blur-md px-2 py-0.5 rounded-full border border-white/10 text-[9px] font-bold text-[#F59E0B]">
-                            <Crown className="w-2.5 h-2.5" />
-                            <span>{atelierConfig.name}</span>
-                          </div>
+                            <div className="absolute inset-0 z-20 bg-gradient-to-t from-[#0C0D0E] via-[#0C0D0E]/60 to-transparent pointer-events-none" />
+                            
+                            <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5 bg-[#0C0D0E]/80 backdrop-blur-md px-2 py-0.5 rounded-full border border-white/10 text-[9px] font-bold text-[#F59E0B]">
+                              <Crown className="w-2.5 h-2.5" />
+                              <span>{atelierConfig.name}</span>
+                            </div>
 
-                          <div className="absolute bottom-2.5 left-2.5 right-2.5">
-                            <h2 className="text-base font-black text-[#F3F4F6] leading-tight">
-                              {atelierConfig.heroTitle} <span className="text-[#F59E0B]">{atelierConfig.heroTitleAccent}</span>
-                            </h2>
-                            <span className="text-[10px] text-[#9CA3AF] line-clamp-1 mt-0.5">
-                              {atelierConfig.badgeText} · {atelierConfig.statusText}
-                            </span>
+                            <div className="absolute bottom-2.5 left-2.5 right-2.5">
+                              <h2 className="text-base font-black text-[#F3F4F6] leading-tight">
+                                {atelierConfig.heroTitle} <span className="text-[#F59E0B]">{atelierConfig.heroTitleAccent}</span>
+                              </h2>
+                              <span className="text-[10px] text-[#9CA3AF] line-clamp-1 mt-0.5">
+                                {atelierConfig.badgeText} · {atelierConfig.statusText}
+                              </span>
+                            </div>
                           </div>
                         </div>
-                      </div>
+                      )}
 
                       <BookingWizard
                         preselectedBarberId={preselectedBarberId}
@@ -1862,6 +1895,7 @@ export default function App() {
                         preselectedDate={preselectedDate}
                         preselectedTime={preselectedTime}
                         preselectNonce={preselectNonce}
+                        onStepChange={setBookingStep}
                         onBookingConfirmed={handleBookingConfirmed}
                         onOpenServiceDetails={(s) => setActiveRitualModal(s)}
                         onRequireAuthForBooking={(serviceId) =>
@@ -1894,75 +1928,77 @@ export default function App() {
                     />
                   )}
 
-                  {currentTab === 'courses' && (
-                    <CoursesScreen courses={courses} />
-                  )}
+                  <Suspense fallback={<PortalLoadingFallback />}>
+                    {currentTab === 'courses' && (
+                      <CoursesScreen courses={courses} />
+                    )}
 
-                  {currentTab === 'gallery' && (
-                    <GalleryScreen
-                      galleryItems={galleryItems}
-                      onAddGalleryItem={handleAddGalleryItem}
-                      onBookWithStyle={handleBookWithStyle}
-                      userRole={userRole}
-                      loggedBarber={loggedBarber}
-                      barbers={barbers}
-                    />
-                  )}
+                    {currentTab === 'gallery' && (
+                      <GalleryScreen
+                        galleryItems={galleryItems}
+                        onAddGalleryItem={handleAddGalleryItem}
+                        onBookWithStyle={handleBookWithStyle}
+                        userRole={userRole}
+                        loggedBarber={loggedBarber}
+                        barbers={barbers}
+                      />
+                    )}
 
-                  {currentTab === 'barbers' && (
-                    <BarbersScreen
-                      barbers={barbers}
-                      specialties={specialties}
-                      onSelectBarberForBooking={handleSelectBarberForBooking}
-                    />
-                  )}
+                    {currentTab === 'barbers' && (
+                      <BarbersScreen
+                        barbers={barbers}
+                        specialties={specialties}
+                        onSelectBarberForBooking={handleSelectBarberForBooking}
+                      />
+                    )}
 
-                  {currentTab === 'vip' && (
-                    <VipClubScreen
-                      rewards={rewards}
-                      onUpdateRewards={setRewards}
-                      vipConfig={vipConfig}
-                      atelierConfig={atelierConfig}
-                      pixConfig={pixConfig}
-                      currentUser={currentUser}
-                      vipSubscribers={vipSubscribers}
-                      onNavigateToBooking={() => setCurrentTab('booking')}
-                      onOpenAuthModal={handleOpenAuthModal}
-                      onActivateSubscription={handleActivateVipSubscription}
-                    />
-                  )}
+                    {currentTab === 'vip' && (
+                      <VipClubScreen
+                        rewards={rewards}
+                        onUpdateRewards={setRewards}
+                        vipConfig={vipConfig}
+                        atelierConfig={atelierConfig}
+                        pixConfig={pixConfig}
+                        currentUser={currentUser}
+                        vipSubscribers={vipSubscribers}
+                        onNavigateToBooking={() => setCurrentTab('booking')}
+                        onOpenAuthModal={handleOpenAuthModal}
+                        onActivateSubscription={handleActivateVipSubscription}
+                      />
+                    )}
 
-                  {currentTab === 'metrics' && <MetricsScreen />}
+                    {currentTab === 'metrics' && <MetricsScreen />}
 
-                  {currentTab === 'appointments' && (
-                    <AppointmentsScreen
-                      appointments={appointments}
-                      onCancelAppointment={handleCancelAppointment}
-                      onRebookAppointment={handleRebookAppointment}
-                      onNewBookingClick={() => setCurrentTab('booking')}
-                      barbers={barbers}
-                      blockedSlots={effectiveBlockedSlots}
-                      baseTimeSlots={baseTimeSlots}
-                      onBookSlot={handleBookSlotFromSchedule}
-                    />
-                  )}
+                    {currentTab === 'appointments' && (
+                      <AppointmentsScreen
+                        appointments={appointments}
+                        onCancelAppointment={handleCancelAppointment}
+                        onRebookAppointment={handleRebookAppointment}
+                        onNewBookingClick={() => setCurrentTab('booking')}
+                        barbers={barbers}
+                        blockedSlots={effectiveBlockedSlots}
+                        baseTimeSlots={baseTimeSlots}
+                        onBookSlot={handleBookSlotFromSchedule}
+                      />
+                    )}
 
-                  {currentTab === 'profile' && (
-                    <ClientProfileScreen
-                      currentUser={currentUser}
-                      appointments={appointments}
-                      galleryItems={mergedGalleryItems}
-                      vipSubscribers={vipSubscribers}
-                      vipConfig={vipConfig}
-                      onUpdateClientUser={handleRegisterOrLoginClient}
-                      onRateAppointment={handleRateAppointment}
-                      onRebookAppointment={handleRebookAppointment}
-                      onNavigateToVip={() => setCurrentTab('vip')}
-                      onNavigateToBooking={() => setCurrentTab('booking')}
-                      onOpenAuthModal={handleOpenAuthModal}
-                      onLogout={handleLogoutClient}
-                    />
-                  )}
+                    {currentTab === 'profile' && (
+                      <ClientProfileScreen
+                        currentUser={currentUser}
+                        appointments={appointments}
+                        galleryItems={mergedGalleryItems}
+                        vipSubscribers={vipSubscribers}
+                        vipConfig={vipConfig}
+                        onUpdateClientUser={handleRegisterOrLoginClient}
+                        onRateAppointment={handleRateAppointment}
+                        onRebookAppointment={handleRebookAppointment}
+                        onNavigateToVip={() => setCurrentTab('vip')}
+                        onNavigateToBooking={() => setCurrentTab('booking')}
+                        onOpenAuthModal={handleOpenAuthModal}
+                        onLogout={handleLogoutClient}
+                      />
+                    )}
+                  </Suspense>
                 </motion.div>
               </AnimatePresence>
             </MobileDeviceFrame>
@@ -1970,9 +2006,9 @@ export default function App() {
         ) : (
           /* Desktop / Full Responsive Layout */
           <div className="w-full max-w-full overflow-x-clip">
-            {/* Atelier Hero Atmosphere Strip (shown when in booking tab) */}
+            {/* Atelier Hero Atmosphere Strip (only shown on Step 1 home entrance) */}
             <AnimatePresence>
-              {currentTab === 'booking' && (
+              {currentTab === 'booking' && bookingStep === 1 && !confirmedAppointment && (
                 <motion.div
                   key="desktop-hero-strip"
                   initial={{ opacity: 0, y: -6 }}
@@ -2180,6 +2216,7 @@ export default function App() {
                       preselectedDate={preselectedDate}
                       preselectedTime={preselectedTime}
                       preselectNonce={preselectNonce}
+                      onStepChange={setBookingStep}
                       onBookingConfirmed={handleBookingConfirmed}
                       onOpenServiceDetails={(s) => setActiveRitualModal(s)}
                       onRequireAuthForBooking={(serviceId) =>
@@ -2211,84 +2248,86 @@ export default function App() {
                     />
                   )}
 
-                  {currentTab === 'courses' && (
-                    <CoursesScreen courses={courses} />
-                  )}
+                  <Suspense fallback={<PortalLoadingFallback />}>
+                    {currentTab === 'courses' && (
+                      <CoursesScreen courses={courses} />
+                    )}
 
-                  {currentTab === 'gallery' && (
-                    <GalleryScreen
-                      galleryItems={galleryItems}
-                      onAddGalleryItem={handleAddGalleryItem}
-                      onBookWithStyle={handleBookWithStyle}
-                      userRole={userRole}
-                      loggedBarber={loggedBarber}
-                      barbers={barbers}
-                    />
-                  )}
+                    {currentTab === 'gallery' && (
+                      <GalleryScreen
+                        galleryItems={galleryItems}
+                        onAddGalleryItem={handleAddGalleryItem}
+                        onBookWithStyle={handleBookWithStyle}
+                        userRole={userRole}
+                        loggedBarber={loggedBarber}
+                        barbers={barbers}
+                      />
+                    )}
 
-                  {currentTab === 'barbers' && (
-                    <BarbersScreen
-                      barbers={barbers}
-                      specialties={specialties}
-                      onSelectBarberForBooking={handleSelectBarberForBooking}
-                    />
-                  )}
+                    {currentTab === 'barbers' && (
+                      <BarbersScreen
+                        barbers={barbers}
+                        specialties={specialties}
+                        onSelectBarberForBooking={handleSelectBarberForBooking}
+                      />
+                    )}
 
-                  {currentTab === 'vip' && (
-                    <VipClubScreen
-                      rewards={rewards}
-                      onUpdateRewards={setRewards}
-                      vipConfig={vipConfig}
-                      atelierConfig={atelierConfig}
-                      pixConfig={pixConfig}
-                      currentUser={currentUser}
-                      vipSubscribers={vipSubscribers}
-                      onNavigateToBooking={() => {
-                        setCurrentTab('booking');
-                        window.scrollTo({ top: 0, behavior: 'smooth' });
-                      }}
-                      onOpenAuthModal={handleOpenAuthModal}
-                      onActivateSubscription={handleActivateVipSubscription}
-                    />
-                  )}
+                    {currentTab === 'vip' && (
+                      <VipClubScreen
+                        rewards={rewards}
+                        onUpdateRewards={setRewards}
+                        vipConfig={vipConfig}
+                        atelierConfig={atelierConfig}
+                        pixConfig={pixConfig}
+                        currentUser={currentUser}
+                        vipSubscribers={vipSubscribers}
+                        onNavigateToBooking={() => {
+                          setCurrentTab('booking');
+                          window.scrollTo({ top: 0, behavior: 'smooth' });
+                        }}
+                        onOpenAuthModal={handleOpenAuthModal}
+                        onActivateSubscription={handleActivateVipSubscription}
+                      />
+                    )}
 
-                  {currentTab === 'metrics' && <MetricsScreen />}
+                    {currentTab === 'metrics' && <MetricsScreen />}
 
-                  {currentTab === 'appointments' && (
-                    <AppointmentsScreen
-                      appointments={appointments}
-                      onCancelAppointment={handleCancelAppointment}
-                      onRebookAppointment={handleRebookAppointment}
-                      onNewBookingClick={handleStartBooking}
-                      barbers={barbers}
-                      blockedSlots={effectiveBlockedSlots}
-                      baseTimeSlots={baseTimeSlots}
-                      onBookSlot={handleBookSlotFromSchedule}
-                    />
-                  )}
+                    {currentTab === 'appointments' && (
+                      <AppointmentsScreen
+                        appointments={appointments}
+                        onCancelAppointment={handleCancelAppointment}
+                        onRebookAppointment={handleRebookAppointment}
+                        onNewBookingClick={handleStartBooking}
+                        barbers={barbers}
+                        blockedSlots={effectiveBlockedSlots}
+                        baseTimeSlots={baseTimeSlots}
+                        onBookSlot={handleBookSlotFromSchedule}
+                      />
+                    )}
 
-                  {currentTab === 'profile' && (
-                    <ClientProfileScreen
-                      currentUser={currentUser}
-                      appointments={appointments}
-                      galleryItems={mergedGalleryItems}
-                      vipSubscribers={vipSubscribers}
-                      vipConfig={vipConfig}
-                      onUpdateClientUser={handleRegisterOrLoginClient}
-                      onRateAppointment={handleRateAppointment}
-                      onRebookAppointment={handleRebookAppointment}
-                      onNavigateToVip={() => {
-                        setCurrentTab('vip');
-                        window.scrollTo({ top: 0, behavior: 'smooth' });
-                      }}
-                      onNavigateToBooking={() => {
-                        setCurrentTab('booking');
-                        window.scrollTo({ top: 0, behavior: 'smooth' });
-                      }}
-                      onOpenAuthModal={handleOpenAuthModal}
-                      onLogout={handleLogoutClient}
-                    />
-                  )}
+                    {currentTab === 'profile' && (
+                      <ClientProfileScreen
+                        currentUser={currentUser}
+                        appointments={appointments}
+                        galleryItems={mergedGalleryItems}
+                        vipSubscribers={vipSubscribers}
+                        vipConfig={vipConfig}
+                        onUpdateClientUser={handleRegisterOrLoginClient}
+                        onRateAppointment={handleRateAppointment}
+                        onRebookAppointment={handleRebookAppointment}
+                        onNavigateToVip={() => {
+                          setCurrentTab('vip');
+                          window.scrollTo({ top: 0, behavior: 'smooth' });
+                        }}
+                        onNavigateToBooking={() => {
+                          setCurrentTab('booking');
+                          window.scrollTo({ top: 0, behavior: 'smooth' });
+                        }}
+                        onOpenAuthModal={handleOpenAuthModal}
+                        onLogout={handleLogoutClient}
+                      />
+                    )}
+                  </Suspense>
                 </motion.div>
               </AnimatePresence>
             </div>
@@ -2542,12 +2581,14 @@ export default function App() {
         contextHint={authContextHint}
       />
 
-      {/* Atelier Footer */}
-      <AtelierFooter
-        atelierConfig={atelierConfig}
-        isClientLoggedIn={!!currentUser}
-        onOpenAdminAuth={() => handleOpenAuthModal('admin-login')}
-      />
+      {/* Atelier Footer (hidden during booking review/selection steps > 1 or confirmation) */}
+      {!(currentTab === 'booking' && (bookingStep > 1 || !!confirmedAppointment)) && (
+        <AtelierFooter
+          atelierConfig={atelierConfig}
+          isClientLoggedIn={!!currentUser}
+          onOpenAdminAuth={() => handleOpenAuthModal('admin-login')}
+        />
+      )}
 
       {/* Floating Thumb-Friendly Mobile Bottom Navigation Bar (Phones) */}
       <MobileBottomNav
@@ -2558,11 +2599,15 @@ export default function App() {
         }}
       />
 
-      <SharePhonesModal
-        isOpen={isShareModalOpen}
-        onClose={() => setIsShareModalOpen(false)}
-        brandName={atelierConfig.name}
-      />
+      {isShareModalOpen && (
+        <Suspense fallback={null}>
+          <SharePhonesModal
+            isOpen={isShareModalOpen}
+            onClose={() => setIsShareModalOpen(false)}
+            brandName={atelierConfig.name}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }
