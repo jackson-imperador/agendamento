@@ -16,6 +16,7 @@ interface PixPaymentCardProps {
   customDepositLabel?: string;
   customTotalLabel?: string;
   hideSinalToggle?: boolean;
+  depositNotice?: string;
 }
 
 export const PixPaymentCard: React.FC<PixPaymentCardProps> = ({
@@ -29,7 +30,8 @@ export const PixPaymentCard: React.FC<PixPaymentCardProps> = ({
   customDepositAmount,
   customDepositLabel,
   customTotalLabel,
-  hideSinalToggle = false
+  hideSinalToggle = false,
+  depositNotice
 }) => {
   const depositPercent = pixConfig.depositPercentage || 50;
   const hasCustomDeposit = typeof customDepositAmount === 'number' && customDepositAmount > 0;
@@ -242,22 +244,29 @@ export const PixPaymentCard: React.FC<PixPaymentCardProps> = ({
         {/* Copia e Cola & Actions */}
         <div className="md:col-span-7 space-y-3 min-w-0">
           {/* Amount & Beneficiary Callout */}
-          <div className="bg-[#181B1E] p-3 rounded-xl border border-white/[0.08] flex items-center justify-between gap-2">
-            <div>
-              <span className="text-[10px] uppercase font-bold text-[#9CA3AF] block">
-                {showSinalToggle && paymentType === 'sinal'
-                  ? customDepositLabel || `Sinal de Reserva (${depositPercent}%)`
-                  : customTotalLabel || 'Valor Total do Atendimento'}
-              </span>
-              <strong className="text-xl sm:text-2xl font-black text-[#FBBF24] font-mono tabular-nums">
-                {formatCurrencyBRL(currentAmount)}
-              </strong>
+          <div className="bg-[#181B1E] p-3 rounded-xl border border-white/[0.08] space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <span className="text-[10px] uppercase font-bold text-[#9CA3AF] block">
+                  {showSinalToggle && paymentType === 'sinal'
+                    ? customDepositLabel || `Sinal de Reserva (${depositPercent}%)`
+                    : customTotalLabel || 'Valor Total do Atendimento'}
+                </span>
+                <strong className="text-xl sm:text-2xl font-black text-[#FBBF24] font-mono tabular-nums">
+                  {formatCurrencyBRL(currentAmount)}
+                </strong>
+              </div>
+              <div className="text-right text-[10px] text-[#9CA3AF] min-w-0">
+                <span className="block font-black text-[#F3F4F6] uppercase truncate">{pixConfig.merchantName}</span>
+                <span className="font-mono text-[#FBBF24] break-all">Chave: {pixConfig.key}</span>
+                <span className="block text-[9px] text-[#9CA3AF]">{pixConfig.merchantCity}</span>
+              </div>
             </div>
-            <div className="text-right text-[10px] text-[#9CA3AF] min-w-0">
-              <span className="block font-black text-[#F3F4F6] uppercase truncate">{pixConfig.merchantName}</span>
-              <span className="font-mono text-[#FBBF24] break-all">Chave: {pixConfig.key}</span>
-              <span className="block text-[9px] text-[#9CA3AF]">{pixConfig.merchantCity}</span>
-            </div>
+            {depositNotice && (showSinalToggle && paymentType === 'sinal' || hideSinalToggle) && (
+              <p className="text-[10px] font-bold text-[#FDE68A] bg-[#221A10] border border-[#F59E0B]/35 rounded-lg px-2.5 py-1.5 leading-snug">
+                {depositNotice}
+              </p>
+            )}
           </div>
 
           {/* Pix Copia e Cola Input Box */}

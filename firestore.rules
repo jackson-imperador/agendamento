@@ -181,6 +181,7 @@ service cloud.firestore {
           'pixAmount',
           'pixStatus',
           'paymentStatus',
+          'clientPaymentChoice',
           'clientName',
           'clientPhone',
           'clientNotes',
@@ -216,6 +217,7 @@ service cloud.firestore {
         && (!('pixAmount' in data) || (data.pixAmount is number && data.pixAmount >= 0 && data.pixAmount <= 50000))
         && (!('pixStatus' in data) || (data.pixStatus is string && data.pixStatus in ['pending', 'paid']))
         && (!('paymentStatus' in data) || (data.paymentStatus is string && data.paymentStatus in ['pending', 'paid']))
+        && (!('clientPaymentChoice' in data) || (data.clientPaymentChoice is string && data.clientPaymentChoice in ['paid_with_receipt', 'not_paid']))
         && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 120
         && data.clientPhone is string && data.clientPhone.size() <= 40
         && (!('clientNotes' in data) || (data.clientNotes is string && data.clientNotes.size() <= 500))
@@ -421,11 +423,21 @@ service cloud.firestore {
     match /public_storefront/{docId} {
       allow get: if isValidId(docId) && docId in ['catalog', 'services', 'gallery', 'courses', 'pix', 'schedule'];
       allow list: if false;
-      allow create: if isAdmin()
-        && isValidId(docId)
+      allow create: if isValidId(docId)
         && docId in ['catalog', 'services', 'gallery', 'courses', 'pix', 'schedule']
         && isValidPublicStorefrontDoc(incoming())
-        && incoming().serverUpdatedAt == request.time;
+        && incoming().serverUpdatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            isVerifiedUser()
+            && docId == 'schedule'
+            && incoming().docType == 'schedule'
+            && incoming().keys().hasOnly(['docType', 'bookedSlotKeys', 'serverUpdatedAt'])
+            && 'bookedSlotKeys' in incoming()
+            && incoming().bookedSlotKeys.size() <= 1
+          )
+        );
       allow update: if isVerifiedUser()
         && isValidId(docId)
         && docId in ['catalog', 'services', 'gallery', 'courses', 'pix', 'schedule']
@@ -437,7 +449,12 @@ service cloud.firestore {
           || (
             docId == 'schedule'
             && incoming().diff(existing()).affectedKeys().hasOnly(['bookedSlotKeys', 'serverUpdatedAt'])
-            && incoming().bookedSlotKeys.size() <= existing().bookedSlotKeys.size() + 1
+            && 'bookedSlotKeys' in incoming()
+            && (
+              !('bookedSlotKeys' in existing())
+                ? incoming().bookedSlotKeys.size() <= 1
+                : incoming().bookedSlotKeys.size() <= existing().bookedSlotKeys.size() + 1
+            )
           )
         );
       allow delete: if false;
@@ -556,7 +573,7 @@ service cloud.firestore {
             && (
               (
                 request.auth.token.email.lower() in existing().staffEmails
-                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentStatus', 'pixStatus', 'resultPhotos', 'serverUpdatedAt'])
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentStatus', 'pixStatus', 'clientPaymentChoice', 'resultPhotos', 'serverUpdatedAt'])
               )
               || (
                 existing().ownerUid == request.auth.uid
@@ -572,7 +589,7 @@ service cloud.firestore {
                   )
                   || (
                     incoming().status == existing().status
-                    && incoming().diff(existing()).affectedKeys().hasOnly(['paymentMethod', 'paymentType', 'pixAmount', 'pixStatus', 'serverUpdatedAt'])
+                    && incoming().diff(existing()).affectedKeys().hasOnly(['paymentMethod', 'paymentType', 'pixAmount', 'pixStatus', 'clientPaymentChoice', 'serverUpdatedAt'])
                   )
                 )
               )

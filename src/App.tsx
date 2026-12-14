@@ -143,7 +143,14 @@ export default function App() {
   const [adminInitialTab, setAdminInitialTab] = useState<string>('agendamentos');
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(() => auth.currentUser);
   const [isShareModalOpen, setIsShareModalOpen] = useState<boolean>(false);
-  const [cloudBookedSlotKeys, setCloudBookedSlotKeys] = useState<string[]>([]);
+  const [cloudBookedSlotKeys, setCloudBookedSlotKeys] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem('imperial_booked_slots');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
   const [cloudClientPhotos, setCloudClientPhotos] = useState<GalleryItem[]>([]);
   const [cloudSyncStatus, setCloudSyncStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
@@ -520,6 +527,14 @@ export default function App() {
       console.warn('Storage quota', e);
     }
   }, [blockedSlots]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('imperial_booked_slots', JSON.stringify(cloudBookedSlotKeys));
+    } catch (e) {
+      console.warn('Storage quota', e);
+    }
+  }, [cloudBookedSlotKeys]);
 
   useEffect(() => {
     try {
@@ -936,7 +951,9 @@ export default function App() {
       handleOpenAuthModal('client-register', 'booking');
       return;
     }
+    const slotKey = makeBookedSlotKey(appt.barberId, appt.date, appt.time);
     setAppointments((prev) => [appt, ...prev]);
+    setCloudBookedSlotKeys((prev) => (prev.includes(slotKey) ? prev : [...prev, slotKey]));
     setConfirmedAppointment(appt);
 
     // Create live call notification for the designated master barber
@@ -989,7 +1006,6 @@ export default function App() {
     }
 
     if (auth.currentUser?.emailVerified) {
-      const slotKey = makeBookedSlotKey(appt.barberId, appt.date, appt.time);
       createAppointmentInCloud(appt, barbersRef.current).catch((err) =>
         console.warn('Erro ao salvar agendamento na nuvem:', err)
       );
@@ -1102,16 +1118,17 @@ export default function App() {
     setAppointments((prev) =>
       prev.map((a) => (a.id === id ? { ...a, status: 'cancelled' } : a))
     );
+    if (target) {
+      const slotKey = makeBookedSlotKey(target.barberId, target.date, target.time);
+      setCloudBookedSlotKeys((prev) => prev.filter((k) => k !== slotKey));
+      if (auth.currentUser?.emailVerified) {
+        updateBookedSlotInCloud(slotKey, 'remove').catch(() => {});
+      }
+    }
     if (auth.currentUser?.emailVerified) {
       updateAppointmentFieldsInCloud(id, { status: 'cancelled' }).catch((err) =>
         console.warn('Erro ao cancelar na nuvem:', err)
       );
-      if (target) {
-        updateBookedSlotInCloud(
-          makeBookedSlotKey(target.barberId, target.date, target.time),
-          'remove'
-        ).catch(() => {});
-      }
     }
   };
 
@@ -1210,6 +1227,18 @@ export default function App() {
   const handleSyncAppointmentsChange = (nextAppts: Appointment[]) => {
     const prevMap = new Map(appointmentsRef.current.map((a) => [a.id, a]));
     setAppointments(nextAppts);
+
+    const keysToUnlock = new Set<string>();
+    for (const next of nextAppts) {
+      const prev = prevMap.get(next.id);
+      if (prev && next.status === 'cancelled' && prev.status !== 'cancelled') {
+        keysToUnlock.add(makeBookedSlotKey(next.barberId, next.date, next.time));
+      }
+    }
+    if (keysToUnlock.size > 0) {
+      setCloudBookedSlotKeys((prev) => prev.filter((k) => !keysToUnlock.has(k)));
+    }
+
     if (!auth.currentUser?.emailVerified) return;
 
     for (const next of nextAppts) {
@@ -1219,6 +1248,9 @@ export default function App() {
       if (next.status !== prev.status) diff.status = next.status;
       if (next.paymentStatus !== prev.paymentStatus) diff.paymentStatus = next.paymentStatus;
       if (next.pixStatus !== prev.pixStatus) diff.pixStatus = next.pixStatus;
+      if (next.clientPaymentChoice !== prev.clientPaymentChoice) {
+        diff.clientPaymentChoice = next.clientPaymentChoice;
+      }
       if (JSON.stringify(next.resultPhotos || []) !== JSON.stringify(prev.resultPhotos || [])) {
         diff.resultPhotos = next.resultPhotos || [];
       }
@@ -1601,6 +1633,7 @@ export default function App() {
           atelierConfig={atelierConfig}
           onUpdateAtelierConfig={handleAdminUpdateAtelierConfig}
           blockedSlots={blockedSlots}
+          bookedSlotKeys={cloudBookedSlotKeys}
           onUpdateBlockedSlots={handleUpdateBlockedSlotsSync}
           baseTimeSlots={baseTimeSlots}
           onUpdateBaseTimeSlots={handleAdminUpdateBaseTimeSlots}
@@ -1658,6 +1691,7 @@ export default function App() {
           notifications={notifications}
           onUpdateNotifications={handleSyncNotificationsChange}
           blockedSlots={blockedSlots}
+          bookedSlotKeys={cloudBookedSlotKeys}
           onUpdateBlockedSlots={handleUpdateBlockedSlotsSync}
           baseTimeSlots={baseTimeSlots}
           blockedClients={blockedClients}
@@ -2278,6 +2312,29 @@ export default function App() {
           barber={barbers.find((b) => b.id === confirmedAppointment.barberId) || null}
           pixConfig={pixConfig}
           atelierConfig={atelierConfig}
+          onPaymentDecision={(appId, decision, details) => {
+            const patch: Partial<Appointment> = {
+              clientPaymentChoice: decision,
+              ...(details
+                ? {
+                    paymentMethod: details.paymentMethod,
+                    paymentType: details.paymentType,
+                    pixAmount: details.pixAmount,
+                  }
+                : {}),
+            };
+            setAppointments((prev) =>
+              prev.map((a) => (a.id === appId ? { ...a, ...patch } : a))
+            );
+            setConfirmedAppointment((prev) =>
+              prev && prev.id === appId ? { ...prev, ...patch } : prev
+            );
+            if (auth.currentUser?.emailVerified) {
+              updateAppointmentFieldsInCloud(appId, patch).catch((err) =>
+                console.warn('Erro ao salvar escolha de pagamento na nuvem:', err)
+              );
+            }
+          }}
           onPixPaymentConfirmed={(appId, type, amount) => {
             setAppointments((prev) =>
               prev.map((a) =>
@@ -2287,16 +2344,30 @@ export default function App() {
                       paymentMethod: 'pix',
                       paymentType: type,
                       pixAmount: amount,
+                      clientPaymentChoice: 'paid_with_receipt',
                       pixStatus: a.pixStatus === 'paid' ? 'paid' : 'pending'
                     }
                   : a
               )
+            );
+            setConfirmedAppointment((prev) =>
+              prev && prev.id === appId
+                ? {
+                    ...prev,
+                    paymentMethod: 'pix',
+                    paymentType: type,
+                    pixAmount: amount,
+                    clientPaymentChoice: 'paid_with_receipt',
+                    pixStatus: prev.pixStatus === 'paid' ? 'paid' : 'pending',
+                  }
+                : prev
             );
             if (auth.currentUser?.emailVerified) {
               updateAppointmentFieldsInCloud(appId, {
                 paymentMethod: 'pix',
                 paymentType: type,
                 pixAmount: amount,
+                clientPaymentChoice: 'paid_with_receipt',
                 pixStatus: 'pending',
               }).catch((err) => console.warn('Erro ao salvar Pix na nuvem:', err));
             }
@@ -2363,8 +2434,22 @@ export default function App() {
               {(() => {
                 const targetBarber = barbers.find((b) => b.id === liveCallToast.barberId) || loggedBarber;
                 const targetPhone = targetBarber?.phone || atelierConfig.mainWhatsApp || '(21) 97425-6339';
+                const matchingToastAppt = appointments.find((a) => a.id === liveCallToast.appointmentId);
                 const whatsappUrl = formatBarberWhatsAppUrl(targetPhone, {
                   ...liveCallToast,
+                  ...(matchingToastAppt
+                    ? {
+                        paymentMethod: matchingToastAppt.paymentMethod,
+                        paymentType: matchingToastAppt.paymentType,
+                        pixAmount: matchingToastAppt.pixAmount,
+                        pixStatus: matchingToastAppt.pixStatus,
+                        paymentStatus: matchingToastAppt.paymentStatus,
+                        clientPaymentChoice: matchingToastAppt.clientPaymentChoice,
+                        coveredByVipPlan: matchingToastAppt.coveredByVipPlan,
+                        specialDateFee: matchingToastAppt.specialDateFee,
+                        baseServicePrice: matchingToastAppt.baseServicePrice,
+                      }
+                    : {}),
                   barberName: targetBarber?.name || 'Barbeiro Designado'
                 });
                 return (

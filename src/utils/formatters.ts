@@ -102,7 +102,12 @@ export function computeSlotAvailability(
         (a.status === 'confirmed' || a.status === 'in_progress') &&
         a.date === date &&
         a.time === time &&
-        (barberId === 'any-master' || barberId === 'all' || a.barberId === 'any-master' || a.barberId === barberId)
+        (barberId === 'any-master' ||
+          barberId === 'any-barber' ||
+          barberId === 'all' ||
+          a.barberId === 'any-master' ||
+          a.barberId === 'any-barber' ||
+          a.barberId === barberId)
     );
 
     if (bookedAppt) {
@@ -115,15 +120,29 @@ export function computeSlotAvailability(
       };
     }
 
-    // 2. Check if blocked by owner / barber (not working / pausa / folga)
+    // 2. Check if blocked by owner / barber OR already booked in cloud across other phones
     const blocked = blockedSlots.find(
       (b) =>
         b.date === date &&
         b.time === time &&
-        (b.barberId === 'all' || b.barberId === barberId)
+        (b.barberId === 'all' ||
+          b.barberId === barberId ||
+          b.barberId === 'any-master' ||
+          b.barberId === 'any-barber' ||
+          barberId === 'all' ||
+          barberId === 'any-master' ||
+          barberId === 'any-barber')
     );
 
     if (blocked) {
+      if (blocked.id.startsWith('cloud-booked-')) {
+        return {
+          time,
+          status: 'booked',
+          bookedBy: 'Cliente Agendado',
+          serviceName: 'Horário Reservado'
+        };
+      }
       return {
         time,
         status: 'blocked',
@@ -229,7 +248,7 @@ export function playNotificationChime(): void {
 /**
  * Creates a direct WhatsApp notification dispatch link targeted at the professional's registered number.
  */
-export function formatBarberWhatsAppMessage(appointment: {
+export type WhatsAppAppointmentPayload = {
   id: string;
   clientName: string;
   clientPhone: string;
@@ -240,19 +259,99 @@ export function formatBarberWhatsAppMessage(appointment: {
   baseServicePrice?: number;
   specialDateFee?: number;
   barberName?: string;
-}): string {
+  paymentMethod?: 'pix' | 'presencial';
+  paymentType?: 'sinal' | 'total' | 'presencial';
+  pixAmount?: number;
+  pixStatus?: 'pending' | 'paid';
+  paymentStatus?: 'pending' | 'paid';
+  clientPaymentChoice?: 'paid_with_receipt' | 'not_paid';
+  coveredByVipPlan?: boolean;
+};
+
+export function getWhatsAppPaymentSummaryLines(appointment: WhatsAppAppointmentPayload): {
+  statusLabel: string;
+  receiptLine?: string;
+  isPaidDeclaration: boolean;
+  isVerifiedPaid: boolean;
+  isVipFree: boolean;
+} {
   const hasSpecialFee = Boolean(appointment.specialDateFee && appointment.specialDateFee > 0);
-  const servicePriceVal = appointment.baseServicePrice ?? Math.max(0, appointment.price - (appointment.specialDateFee || 0));
+  const isVerifiedPaid = appointment.paymentStatus === 'paid' || appointment.pixStatus === 'paid';
+  const isVipFree = Boolean(appointment.coveredByVipPlan && !hasSpecialFee);
+
+  if (isVipFree) {
+    return {
+      statusLabel: '👑 INCLUSO NO PLANO VIP ATIVO',
+      isPaidDeclaration: true,
+      isVerifiedPaid: true,
+      isVipFree: true,
+    };
+  }
+
+  if (isVerifiedPaid) {
+    return {
+      statusLabel: '✅ SERVIÇO PAGO (Conferido pela barbearia)',
+      isPaidDeclaration: true,
+      isVerifiedPaid: true,
+      isVipFree: false,
+    };
+  }
+
+  if (appointment.clientPaymentChoice === 'paid_with_receipt') {
+    const paidVal = appointment.pixAmount && appointment.pixAmount > 0 ? appointment.pixAmount : appointment.price;
+    const remainingVal = Math.max(0, appointment.price - paidVal);
+    const isPartial = remainingVal > 0.01;
+    return {
+      statusLabel: isPartial
+        ? hasSpecialFee
+          ? `✅ TAXA P/ MARCAR A VEZ PAGA VIA PIX (${formatCurrencyBRL(paidVal)})`
+          : `✅ SINAL PAGO VIA PIX (${formatCurrencyBRL(paidVal)})`
+        : `✅ SERVIÇO PAGO VIA PIX (${formatCurrencyBRL(paidVal)})`,
+      receiptLine: isPartial
+        ? hasSpecialFee
+          ? `Estou enviando o comprovante da taxa abaixo. O serviço (${formatCurrencyBRL(remainingVal)}) será pago à parte na barbearia.`
+          : `Estou enviando o comprovante logo abaixo (restante na barbearia: ${formatCurrencyBRL(remainingVal)}).`
+        : 'Estou enviando o comprovante logo abaixo para conferência.',
+      isPaidDeclaration: true,
+      isVerifiedPaid: false,
+      isVipFree: false,
+    };
+  }
+
+  const serviceValForMsg =
+    appointment.baseServicePrice ?? Math.max(0, appointment.price - (appointment.specialDateFee || 0));
+
+  return {
+    statusLabel: '⏳ SERVIÇO AINDA NÃO PAGO',
+    receiptLine: hasSpecialFee
+      ? `Pagamento pendente (Serviço ${formatCurrencyBRL(serviceValForMsg)} + Taxa à parte p/ marcar a vez ${formatCurrencyBRL(appointment.specialDateFee!)} = ${formatCurrencyBRL(appointment.price)}).`
+      : 'Pagamento pendente (a pagar na barbearia ou via Pix antes do horário).',
+    isPaidDeclaration: false,
+    isVerifiedPaid: false,
+    isVipFree: false,
+  };
+}
+
+export function formatBarberWhatsAppMessage(appointment: WhatsAppAppointmentPayload): string {
+  const hasSpecialFee = Boolean(appointment.specialDateFee && appointment.specialDateFee > 0);
+  const servicePriceVal =
+    appointment.baseServicePrice ?? Math.max(0, appointment.price - (appointment.specialDateFee || 0));
+  const paymentSummary = getWhatsAppPaymentSummaryLines(appointment);
+
   return (
     `🚨 *NOVO AGENDAMENTO CONFIRMADO - BARBEARIA IMPERADOR* 👑\n\n` +
     `💈 *Barbeiro Responsável*: ${appointment.barberName || 'NEM BARBEIRO'}\n` +
     `👤 *Cliente*: ${appointment.clientName}\n` +
     `📱 *WhatsApp do Cliente*: ${appointment.clientPhone}\n` +
     `✂️ *Serviço Escolhido*: ${appointment.serviceName}${hasSpecialFee ? ` (${formatCurrencyBRL(servicePriceVal)})` : ''}\n` +
-    (hasSpecialFee ? `✨ *Taxa Especial de Data*: + ${formatCurrencyBRL(appointment.specialDateFee!)}\n` : '') +
+    (hasSpecialFee
+      ? `✨ *Taxa p/ Marcar a Vez (À Parte)*: + ${formatCurrencyBRL(appointment.specialDateFee!)} _(não desconta do serviço)_\n`
+      : '') +
     `📅 *Data Agendada*: ${appointment.dateFormatted}\n` +
-    `⏰ *Horário*: ${appointment.time}\n` +
+    `⏰ *Horário*: ${appointment.time} _(Horário já reservado)_\n` +
     `💰 *Valor Total*: ${formatCurrencyBRL(appointment.price)}\n` +
+    `💳 *Status do Pagamento*: *${paymentSummary.statusLabel}*\n` +
+    (paymentSummary.receiptLine ? `📎 *Comprovante / Obs*: ${paymentSummary.receiptLine}\n` : '') +
     `🔖 *Código do Atendimento*: #${appointment.id}\n\n` +
     `_Notificação instantânea · Barbearia IMPERADOR (@imperador.corte11)._`
   );
@@ -260,18 +359,7 @@ export function formatBarberWhatsAppMessage(appointment: {
 
 export function formatBarberWhatsAppUrl(
   barberPhone?: string,
-  appointment?: {
-    id: string;
-    clientName: string;
-    clientPhone: string;
-    serviceName: string;
-    dateFormatted: string;
-    time: string;
-    price: number;
-    baseServicePrice?: number;
-    specialDateFee?: number;
-    barberName?: string;
-  }
+  appointment?: WhatsAppAppointmentPayload
 ): string {
   const cleanPhone = (barberPhone || '(21) 97425-6339').replace(/\D/g, '');
   const fullPhone = cleanPhone.length <= 11 ? `55${cleanPhone}` : cleanPhone;

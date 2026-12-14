@@ -18,7 +18,7 @@ export const DEFAULT_PIX_CONFIG: PixConfig = {
   specialFeeAmount: 20,
   specialFeeStartDate: '2026-12-20',
   specialFeeEndDate: '2026-12-30',
-  specialFeeLabel: 'Taxa Especial de Reserva (20/12 a 30/12)',
+  specialFeeLabel: 'Taxa p/ Marcar a Vez (À Parte do Serviço)',
   specialFeeRequireUpfrontPix: true,
   specialFeeExemptVip: false
 };
@@ -68,11 +68,11 @@ export function getSpecialDateFeeForDate(
   const startDate = (cfg.specialFeeStartDate || '').trim();
   const endDate = (cfg.specialFeeEndDate || '').trim();
   const amount = Math.max(0, Number(cfg.specialFeeAmount || 0));
-  const label = (cfg.specialFeeLabel || 'Taxa Especial de Data').trim();
+  const label = (cfg.specialFeeLabel || 'Taxa p/ Marcar a Vez (À Parte)').trim();
   const requireUpfrontPix = Boolean(cfg.specialFeeRequireUpfrontPix);
   const exemptVip = Boolean(cfg.specialFeeExemptVip);
 
-  if (!cfg.specialFeeEnabled || amount <= 0 || !dateStr || (!startDate && !endDate)) {
+  if (!cfg.specialFeeEnabled || amount <= 0 || !dateStr) {
     return { active: false, amount: 0, label, requireUpfrontPix: false, startDate, endDate };
   }
 

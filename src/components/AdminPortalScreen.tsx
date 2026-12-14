@@ -73,6 +73,7 @@ interface AdminPortalScreenProps {
   atelierConfig: AtelierConfig;
   onUpdateAtelierConfig: (config: AtelierConfig) => void;
   blockedSlots: BlockedSlot[];
+  bookedSlotKeys?: string[];
   onUpdateBlockedSlots: (blocked: BlockedSlot[]) => void;
   baseTimeSlots: string[];
   onUpdateBaseTimeSlots: (slots: string[]) => void;
@@ -151,6 +152,7 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
   atelierConfig,
   onUpdateAtelierConfig,
   blockedSlots,
+  bookedSlotKeys = [],
   onUpdateBlockedSlots,
   baseTimeSlots,
   onUpdateBaseTimeSlots,
@@ -195,6 +197,9 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
     plans: vipConfig.plans && vipConfig.plans.length > 0 ? vipConfig.plans : DEFAULT_VIP_PLANS
   });
   const [localPixConfig, setLocalPixConfig] = useState<PixConfig>(() => normalizePixConfig(pixConfig));
+  const [specialFeeAmountDraft, setSpecialFeeAmountDraft] = useState<string>(() =>
+    String(normalizePixConfig(pixConfig).specialFeeAmount ?? 20)
+  );
   const [localSpecialties, setLocalSpecialties] = useState<SpecialtyCategory[]>(specialties);
   const [adminQrPreview, setAdminQrPreview] = useState<string>('');
   const [adminPixPayload, setAdminPixPayload] = useState<string>('');
@@ -337,7 +342,9 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
   }, [vipConfig]);
 
   React.useEffect(() => {
-    setLocalPixConfig(normalizePixConfig(pixConfig));
+    const normalized = normalizePixConfig(pixConfig);
+    setLocalPixConfig(normalized);
+    setSpecialFeeAmountDraft(String(normalized.specialFeeAmount ?? 20));
   }, [pixConfig]);
 
   const bottomNavItemRefs = useRef<Record<string, HTMLButtonElement | null>>({});
@@ -721,12 +728,38 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
   };
 
   // --- SCHEDULE ACTIONS ---
+  const scheduleDisplayBlockedSlots = useMemo<BlockedSlot[]>(() => {
+    const extraBooked: BlockedSlot[] = [];
+    for (const key of bookedSlotKeys) {
+      const parts = key.split('|');
+      if (parts.length !== 3) continue;
+      const [barberId, date, time] = parts;
+      const alreadyInAppointments = appointments.some(
+        (a) =>
+          (a.status === 'confirmed' || a.status === 'in_progress') &&
+          a.barberId === barberId &&
+          a.date === date &&
+          a.time === time
+      );
+      if (!alreadyInAppointments) {
+        extraBooked.push({
+          id: `cloud-booked-${key}`,
+          barberId,
+          date,
+          time,
+          reason: 'Horário já reservado por cliente',
+        });
+      }
+    }
+    return [...blockedSlots, ...extraBooked];
+  }, [blockedSlots, bookedSlotKeys, appointments]);
+
   const currentSlotAvailabilities: SlotAvailability[] = computeSlotAvailability(
     baseTimeSlots,
     selectedScheduleDate,
     selectedScheduleBarberId,
     appointments,
-    blockedSlots
+    scheduleDisplayBlockedSlots
   );
 
   const handleToggleBlockSlot = (time: string, isBlocked: boolean) => {
@@ -1123,6 +1156,36 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
     );
   };
 
+  const parseFeeAmountInput = (raw: string): number => {
+    const normalized = raw.replace(',', '.').replace(/[^0-9.]/g, '');
+    const parsed = parseFloat(normalized);
+    return Number.isFinite(parsed) ? Math.max(0, Math.round(parsed * 100) / 100) : 0;
+  };
+
+  const handleSpecialFeeDraftChange = (raw: string) => {
+    const cleaned = raw.replace(/[^0-9.,]/g, '');
+    setSpecialFeeAmountDraft(cleaned);
+    const parsed = parseFeeAmountInput(cleaned);
+    setLocalPixConfig((prev) => ({
+      ...prev,
+      specialFeeAmount: parsed
+    }));
+  };
+
+  const handleQuickSaveSpecialFee = () => {
+    const parsed = parseFeeAmountInput(specialFeeAmountDraft);
+    const updated: PixConfig = {
+      ...localPixConfig,
+      specialFeeAmount: parsed
+    };
+    setLocalPixConfig(updated);
+    setSpecialFeeAmountDraft(String(parsed));
+    if (onUpdatePixConfig) {
+      onUpdatePixConfig(updated);
+    }
+    notify(`Taxa para marcar a vez atualizada para ${formatCurrencyBRL(parsed)} (à parte do serviço)!`);
+  };
+
   const handleToggleSpecialDateFee = () => {
     const nextEnabled = !localPixConfig.specialFeeEnabled;
     const updated: PixConfig = {
@@ -1135,8 +1198,8 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
     }
     notify(
       nextEnabled
-        ? `Taxa especial ativada (${formatCurrencyBRL(updated.specialFeeAmount || 20)} de ${updated.specialFeeStartDate} a ${updated.specialFeeEndDate})!`
-        : 'Taxa especial por período desativada.'
+        ? `Taxa para marcar a vez ativada (${formatCurrencyBRL(updated.specialFeeAmount || 20)} à parte do serviço)!`
+        : 'Taxa para marcar a vez desativada.'
     );
   };
 
@@ -2403,8 +2466,8 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
               </div>
             </div>
 
-            {/* Quick Special Date Symbolic Fee Switcher */}
-            <div className="bg-[#151719] p-3.5 sm:p-4 rounded-xl sm:rounded-2xl border border-[#F59E0B]/25 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            {/* Quick Special Date Symbolic Fee Switcher & Inline Value Editor */}
+            <div className="bg-[#151719] p-3.5 sm:p-4 rounded-xl sm:rounded-2xl border border-[#F59E0B]/25 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
               <div className="flex items-start sm:items-center gap-2.5">
                 <div className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${
                   localPixConfig.specialFeeEnabled
@@ -2415,17 +2478,41 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                 </div>
                 <div>
                   <span className="text-[10px] font-bold uppercase tracking-wider text-[#9CA3AF] block">
-                    Taxa Simbólica por Datas Especiais
+                    Taxa p/ Marcar a Vez (À Parte — Não Paga o Serviço)
                   </span>
-                  <strong className="text-xs sm:text-sm text-[#F3F4F6]">
+                  <strong className="text-xs sm:text-sm text-[#F3F4F6] block">
                     {localPixConfig.specialFeeEnabled
-                      ? `Ativa: +${formatCurrencyBRL(localPixConfig.specialFeeAmount || 0)} além do serviço (${(localPixConfig.specialFeeStartDate || '').split('-').reverse().slice(0, 2).join('/')} a ${(localPixConfig.specialFeeEndDate || '').split('-').reverse().slice(0, 2).join('/')})`
-                      : 'Desativada — Nenhuma taxa extra por data'}
+                      ? `Ativa: +${formatCurrencyBRL(localPixConfig.specialFeeAmount || 0)} à parte do serviço ${
+                          localPixConfig.specialFeeStartDate || localPixConfig.specialFeeEndDate
+                            ? `(${(localPixConfig.specialFeeStartDate || '').split('-').reverse().slice(0, 2).join('/')} a ${(localPixConfig.specialFeeEndDate || '').split('-').reverse().slice(0, 2).join('/')})`
+                            : '(Todas as datas)'
+                        }`
+                      : 'Desativada — Nenhuma taxa extra para marcar horário'}
                   </strong>
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <div className="flex items-center gap-1.5 bg-[#0C0D0E] border border-[#F59E0B]/35 rounded-xl px-2.5 h-9">
+                  <span className="text-[11px] font-bold text-[#9CA3AF]">R$</span>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={specialFeeAmountDraft}
+                    onChange={(e) => handleSpecialFeeDraftChange(e.target.value)}
+                    placeholder="20"
+                    className="w-16 bg-transparent text-[#FBBF24] font-mono font-black text-sm focus:outline-none"
+                    title="Digite o valor que desejar cobrar para marcar a vez"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleQuickSaveSpecialFee}
+                    className="px-2 py-1 rounded-lg bg-[#F59E0B]/20 hover:bg-[#F59E0B]/35 text-[#FBBF24] text-[10px] font-black uppercase transition-colors"
+                  >
+                    Salvar
+                  </button>
+                </div>
+
                 <button
                   type="button"
                   onClick={handleToggleSpecialDateFee}
@@ -2435,7 +2522,7 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                       : 'bg-[#0C0D0E] text-[#9CA3AF] border-white/10 hover:text-white'
                   }`}
                 >
-                  <span>{localPixConfig.specialFeeEnabled ? 'Desativar Taxa' : 'Ativar Taxa'}</span>
+                  <span>{localPixConfig.specialFeeEnabled ? 'Desativar' : 'Ativar Taxa'}</span>
                 </button>
                 <button
                   type="button"
@@ -2443,7 +2530,7 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                   className="h-9 px-3 rounded-xl bg-[#1D2125] hover:bg-[#25292E] text-[#FBBF24] border border-[#F59E0B]/35 text-xs font-bold flex items-center gap-1.5 transition-all"
                 >
                   <Edit3 className="w-3.5 h-3.5" />
-                  <span>Editar Datas/Valor</span>
+                  <span>Datas & Regras</span>
                 </button>
               </div>
             </div>
@@ -2606,6 +2693,17 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                           {/* Visual VIP Plan Validation */}
                           <VipValidationBadge validation={vipValidation} />
 
+                          {!isPaid && appt.clientPaymentChoice === 'paid_with_receipt' && (
+                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#142318] border border-[#25D366]/40 text-[#86efac] text-[10px] font-bold">
+                              ⚡ Cliente informou Pix PAGO · Conferir comprovante no WhatsApp
+                            </span>
+                          )}
+                          {!isPaid && appt.clientPaymentChoice === 'not_paid' && (
+                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#221A10] border border-[#F59E0B]/35 text-[#FDE68A] text-[10px] font-bold">
+                              ⏳ Cliente informou: Serviço Ainda Não Pago
+                            </span>
+                          )}
+
                           {appt.clientNotes && (
                             <p className="text-[11px] text-[#d8c3ad] bg-[#0C0D0E] px-2.5 py-1.5 rounded-lg border border-white/5 inline-block w-full">
                               <strong className="text-[#F59E0B]">Nota do Cliente:</strong> {appt.clientNotes}
@@ -2623,7 +2721,7 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                               </span>
                               {appt.specialDateFee && appt.specialDateFee > 0 && (
                                 <span className="text-[10px] text-[#F59E0B] font-semibold block">
-                                  Inclui +{formatCurrencyBRL(appt.specialDateFee)} taxa data
+                                  Inclui +{formatCurrencyBRL(appt.specialDateFee)} taxa p/ marcar a vez (à parte)
                                 </span>
                               )}
                             </div>
@@ -5307,7 +5405,7 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
               </p>
             </div>
 
-            {/* SECTION: SPECIAL PERIOD BOOKING FEE (EX: DIA 20 AO DIA 30) */}
+            {/* SECTION: SPECIAL BOOKING FEE (COBRADA À PARTE PARA MARCAR A VEZ) */}
             <div className="p-5 rounded-2xl bg-[#151719] border border-[#F59E0B]/40 shadow-xl space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/[0.08] pb-3">
                 <div className="flex items-start gap-2.5">
@@ -5316,7 +5414,7 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                   </div>
                   <div>
                     <h4 className="text-sm sm:text-base font-black text-[#F3F4F6] flex flex-wrap items-center gap-2">
-                      <span>Taxa Simbólica por Datas Específicas (Ex: Dia 20 ao 30)</span>
+                      <span>Taxa p/ Marcar a Vez (Cobrada À Parte do Serviço)</span>
                       <span
                         className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full border ${
                           localPixConfig.specialFeeEnabled
@@ -5328,7 +5426,8 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                       </span>
                     </h4>
                     <p className="text-xs text-[#9CA3AF] mt-0.5 leading-relaxed">
-                      Cobra um valor simbólico de reserva além do preço do corte/serviço dentro do período escolhido (Ex: Corte R$ 35 + Taxa R$ 20 = R$ 55).
+                      Cobrada <strong className="text-white">à parte</strong> apenas para marcar a vez e garantir a vaga —{' '}
+                      <strong className="text-white">NÃO paga nem desconta</strong> o valor do corte/serviço. Edite livremente para o valor que desejar (R$ 10, R$ 15, R$ 20, R$ 30, etc.).
                     </p>
                   </div>
                 </div>
@@ -5345,14 +5444,75 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                     }
                     className="w-4 h-4 rounded accent-[#F59E0B]"
                   />
-                  <span className="text-xs font-black text-[#F3F4F6]">Ativar Taxa por Período</span>
+                  <span className="text-xs font-black text-[#F3F4F6]">Ativar Taxa de Reserva</span>
                 </label>
+              </div>
+
+              {/* Quick Value Shortcuts + Mode Selector */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-[#0C0D0E] p-3 rounded-xl border border-white/[0.06]">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[10px] font-bold uppercase text-[#9CA3AF] mr-1">Valores rápidos:</span>
+                  {[10, 15, 20, 25, 30, 50].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => {
+                        setSpecialFeeAmountDraft(String(preset));
+                        setLocalPixConfig((prev) => ({ ...prev, specialFeeAmount: preset }));
+                      }}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold border transition-all ${
+                        Number(localPixConfig.specialFeeAmount) === preset
+                          ? 'bg-[#F59E0B] text-[#0C0D0E] border-[#F59E0B]'
+                          : 'bg-[#151719] text-[#F3F4F6] border-white/10 hover:border-[#F59E0B]/50'
+                      }`}
+                    >
+                      R$ {preset}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex items-center gap-1.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLocalPixConfig((prev) => ({
+                        ...prev,
+                        specialFeeStartDate: '',
+                        specialFeeEndDate: ''
+                      }))
+                    }
+                    className={`px-2.5 py-1 rounded-lg font-bold border transition-all ${
+                      !localPixConfig.specialFeeStartDate && !localPixConfig.specialFeeEndDate
+                        ? 'bg-[#F59E0B]/20 text-[#FBBF24] border-[#F59E0B]'
+                        : 'bg-[#151719] text-[#9CA3AF] border-white/10 hover:text-white'
+                    }`}
+                  >
+                    Cobrar em Todas as Datas
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLocalPixConfig((prev) => ({
+                        ...prev,
+                        specialFeeStartDate: prev.specialFeeStartDate || '2026-12-20',
+                        specialFeeEndDate: prev.specialFeeEndDate || '2026-12-30'
+                      }))
+                    }
+                    className={`px-2.5 py-1 rounded-lg font-bold border transition-all ${
+                      Boolean(localPixConfig.specialFeeStartDate || localPixConfig.specialFeeEndDate)
+                        ? 'bg-[#F59E0B]/20 text-[#FBBF24] border-[#F59E0B]'
+                        : 'bg-[#151719] text-[#9CA3AF] border-white/10 hover:text-white'
+                    }`}
+                  >
+                    Por Período Específico
+                  </button>
+                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
                 <div>
                   <label className="text-[10px] font-bold uppercase text-[#9CA3AF] block mb-1">
-                    Data Início *
+                    Data Início (opcional)
                   </label>
                   <input
                     type="date"
@@ -5369,7 +5529,7 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
 
                 <div>
                   <label className="text-[10px] font-bold uppercase text-[#9CA3AF] block mb-1">
-                    Data Fim *
+                    Data Fim (opcional)
                   </label>
                   <input
                     type="date"
@@ -5386,19 +5546,14 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
 
                 <div>
                   <label className="text-[10px] font-bold uppercase text-[#F59E0B] block mb-1">
-                    Valor Simbólico (R$) *
+                    Valor da Taxa p/ Marcar a Vez (R$) *
                   </label>
                   <input
-                    type="number"
-                    min="1"
-                    step="1"
-                    value={localPixConfig.specialFeeAmount ?? 20}
-                    onChange={(e) =>
-                      setLocalPixConfig({
-                        ...localPixConfig,
-                        specialFeeAmount: Math.max(0, Number(e.target.value) || 0)
-                      })
-                    }
+                    type="text"
+                    inputMode="decimal"
+                    value={specialFeeAmountDraft}
+                    onChange={(e) => handleSpecialFeeDraftChange(e.target.value)}
+                    placeholder="Ex: 20 ou 15,00"
                     className="w-full h-11 sm:h-10 px-3 bg-[#0C0D0E] border border-[#F59E0B]/50 rounded-lg text-[#FBBF24] text-base sm:text-xs font-mono font-black focus:border-[#F59E0B] focus:outline-none"
                   />
                 </div>
@@ -5416,7 +5571,7 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                         specialFeeLabel: e.target.value
                       })
                     }
-                    placeholder="Ex: Taxa Especial de Reserva (20/12 a 30/12)"
+                    placeholder="Ex: Taxa p/ Marcar a Vez (À Parte do Serviço)"
                     className="w-full h-11 sm:h-10 px-3 bg-[#0C0D0E] border border-white/10 rounded-lg text-[#F3F4F6] text-base sm:text-xs font-bold focus:border-[#F59E0B] focus:outline-none"
                   />
                 </div>
@@ -5436,7 +5591,7 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                       }
                       className="w-4 h-4 rounded accent-[#F59E0B]"
                     />
-                    <span>Exigir pagamento antecipado desta taxa via Pix para liberar a vaga nestas datas</span>
+                    <span>Exigir pagamento antecipado desta taxa via Pix para liberar a vaga</span>
                   </label>
 
                   <label className="flex items-center gap-2 cursor-pointer text-[#9CA3AF]">
@@ -5451,27 +5606,27 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                       }
                       className="w-4 h-4 rounded accent-[#F59E0B]"
                     />
-                    <span>Isentar assinantes do Clube VIP desta taxa especial</span>
+                    <span>Isentar assinantes do Clube VIP desta taxa</span>
                   </label>
                 </div>
 
                 <button
                   type="button"
-                  onClick={handleSavePixConfig}
+                  onClick={handleQuickSaveSpecialFee}
                   className="h-10 px-4 rounded-xl bg-[#F59E0B] hover:bg-[#D97706] text-[#0C0D0E] font-black text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 shadow-md shrink-0 active:scale-95 transition-all"
                 >
                   <Save className="w-4 h-4" />
-                  <span>Salvar Taxa Especial</span>
+                  <span>Salvar Valor e Regras</span>
                 </button>
               </div>
 
               <div className="p-3 rounded-xl bg-[#0C0D0E] border border-[#F59E0B]/25 text-[11px] text-[#d8c3ad] flex items-center gap-2">
                 <Sparkles className="w-4 h-4 text-[#F59E0B] shrink-0" />
                 <span>
-                  Simulação para o cliente: Corte de <strong className="text-white">R$ 35,00</strong> + Taxa de{' '}
+                  Simulação para o cliente: Corte de <strong className="text-white">R$ 35,00</strong> + Taxa p/ marcar a vez (à parte){' '}
                   <strong className="text-[#FBBF24]">{formatCurrencyBRL(localPixConfig.specialFeeAmount || 0)}</strong> ={' '}
                   <strong className="text-white">{formatCurrencyBRL(35 + (localPixConfig.specialFeeAmount || 0))}</strong>{' '}
-                  (cliente paga {formatCurrencyBRL(localPixConfig.specialFeeAmount || 0)} no Pix para reservar e R$ 35,00 no local, ou o total no Pix).
+                  (a taxa NÃO desconta do corte: cliente paga {formatCurrencyBRL(localPixConfig.specialFeeAmount || 0)} só para marcar a vez e R$ 35,00 pelo corte, ou tudo junto no Pix).
                 </span>
               </div>
             </div>

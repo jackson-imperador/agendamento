@@ -6,6 +6,7 @@ import {
   getDocs,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   Timestamp,
@@ -482,26 +483,39 @@ export async function updateBookedSlotInCloud(
   slotKey: string,
   action: 'add' | 'remove'
 ): Promise<void> {
-  if (!auth.currentUser || !auth.currentUser.emailVerified) return;
+  if (!auth.currentUser || !auth.currentUser.emailVerified || !slotKey) return;
   const scheduleRef = doc(db, 'public_storefront', 'schedule');
   try {
-    const snap = await getDoc(scheduleRef);
-    if (!snap.exists()) return;
-    const existingKeys: string[] = Array.isArray(snap.data().bookedSlotKeys)
-      ? snap.data().bookedSlotKeys.filter((k: unknown): k is string => typeof k === 'string')
-      : [];
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(scheduleRef);
+      if (!snap.exists()) {
+        if (action === 'add') {
+          tx.set(scheduleRef, {
+            docType: 'schedule',
+            bookedSlotKeys: [slotKey],
+            serverUpdatedAt: serverTimestamp(),
+          });
+        }
+        return;
+      }
 
-    let nextKeys: string[];
-    if (action === 'add') {
-      if (existingKeys.includes(slotKey)) return;
-      nextKeys = [...existingKeys, slotKey].slice(-1000);
-    } else {
-      nextKeys = existingKeys.filter((k) => k !== slotKey);
-    }
+      const existingKeys: string[] = Array.isArray(snap.data().bookedSlotKeys)
+        ? snap.data().bookedSlotKeys.filter((k: unknown): k is string => typeof k === 'string')
+        : [];
 
-    await updateDoc(scheduleRef, {
-      bookedSlotKeys: nextKeys,
-      serverUpdatedAt: serverTimestamp(),
+      let nextKeys: string[];
+      if (action === 'add') {
+        if (existingKeys.includes(slotKey)) return;
+        nextKeys = [...existingKeys, slotKey].slice(-1000);
+      } else {
+        if (!existingKeys.includes(slotKey)) return;
+        nextKeys = existingKeys.filter((k) => k !== slotKey);
+      }
+
+      tx.update(scheduleRef, {
+        bookedSlotKeys: nextKeys,
+        serverUpdatedAt: serverTimestamp(),
+      });
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, 'public_storefront/schedule');
@@ -683,6 +697,7 @@ export async function createAppointmentInCloud(
     pixAmount: appt.pixAmount,
     pixStatus: appt.pixStatus,
     paymentStatus: appt.paymentStatus,
+    clientPaymentChoice: appt.clientPaymentChoice,
     clientName: appt.clientName.slice(0, 120),
     clientPhone: appt.clientPhone.slice(0, 40),
     clientNotes: appt.clientNotes?.slice(0, 500),
@@ -1050,6 +1065,10 @@ function mapDocToAppointment(data: Record<string, unknown>, id: string): Appoint
     pixAmount: typeof data.pixAmount === 'number' ? data.pixAmount : undefined,
     pixStatus: data.pixStatus as Appointment['pixStatus'],
     paymentStatus: data.paymentStatus as Appointment['paymentStatus'],
+    clientPaymentChoice:
+      data.clientPaymentChoice === 'paid_with_receipt' || data.clientPaymentChoice === 'not_paid'
+        ? data.clientPaymentChoice
+        : undefined,
     clientName: String(data.clientName || ''),
     clientPhone: String(data.clientPhone || ''),
     clientNotes: typeof data.clientNotes === 'string' ? data.clientNotes : undefined,

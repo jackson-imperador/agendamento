@@ -58,6 +58,7 @@ export interface Appointment {
   pixAmount?: number;
   pixStatus?: 'pending' | 'paid';
   paymentStatus?: 'pending' | 'paid';
+  clientPaymentChoice?: 'paid_with_receipt' | 'not_paid';
   clientName: string;
   clientPhone: string;
   clientNotes?: string;

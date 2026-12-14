@@ -1,7 +1,12 @@
 import React, { useState, useEffect } from 'react';
-import { CheckCircle2, Calendar, MapPin, Share2, Download, Bell, X, ShieldCheck, Clock, Scissors, Crown, MessageCircle, Send, Check, PhoneCall, ExternalLink, Sparkles } from 'lucide-react';
+import { CheckCircle2, Calendar, MapPin, Share2, Download, Bell, X, Clock, Scissors, Crown, MessageCircle, Check, PhoneCall, ExternalLink, Sparkles, Paperclip, AlertCircle, QrCode } from 'lucide-react';
 import { Appointment, Barber, AtelierConfig } from '../types';
-import { formatCurrencyBRL, formatBarberWhatsAppUrl, formatBarberWhatsAppMessage } from '../utils/formatters';
+import {
+  formatCurrencyBRL,
+  formatBarberWhatsAppUrl,
+  formatBarberWhatsAppMessage,
+  getWhatsAppPaymentSummaryLines
+} from '../utils/formatters';
 import { PixPaymentCard } from './PixPaymentCard';
 import { PixConfig, DEFAULT_PIX_CONFIG } from '../utils/pix';
 
@@ -13,6 +18,15 @@ interface ConfirmationModalProps {
   pixConfig?: PixConfig;
   atelierConfig?: AtelierConfig;
   onPixPaymentConfirmed?: (appointmentId: string, type: 'sinal' | 'total', amount: number) => void;
+  onPaymentDecision?: (
+    appointmentId: string,
+    decision: 'paid_with_receipt' | 'not_paid',
+    details?: {
+      paymentMethod: 'pix' | 'presencial';
+      paymentType: 'sinal' | 'total' | 'presencial';
+      pixAmount: number;
+    }
+  ) => void;
 }
 
 export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
@@ -22,18 +36,52 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
   barber,
   pixConfig = DEFAULT_PIX_CONFIG,
   atelierConfig,
-  onPixPaymentConfirmed
+  onPixPaymentConfirmed,
+  onPaymentDecision
 }) => {
   const [whatsappAlert, setWhatsappAlert] = useState(true);
   const [copied, setCopied] = useState(false);
   const [copiedMsg, setCopiedMsg] = useState(false);
+  const [paymentDecision, setPaymentDecision] = useState<'paid_with_receipt' | 'not_paid' | null>(null);
+  const [showPixCard, setShowPixCard] = useState(false);
 
   useEffect(() => {
     setCopied(false);
     setCopiedMsg(false);
-  }, [appointment?.id]);
+    if (appointment?.clientPaymentChoice) {
+      setPaymentDecision(appointment.clientPaymentChoice);
+      setShowPixCard(appointment.clientPaymentChoice === 'paid_with_receipt');
+    } else if (appointment?.paymentStatus === 'paid' || appointment?.pixStatus === 'paid') {
+      setPaymentDecision('paid_with_receipt');
+      setShowPixCard(false);
+    } else {
+      setPaymentDecision(null);
+      setShowPixCard(false);
+    }
+  }, [appointment?.id, appointment?.clientPaymentChoice, appointment?.paymentStatus, appointment?.pixStatus]);
 
   if (!appointment) return null;
+
+  const isVerifiedPaid = appointment.paymentStatus === 'paid' || appointment.pixStatus === 'paid';
+  const isVipFree = Boolean(appointment.coveredByVipPlan && !(appointment.specialDateFee && appointment.specialDateFee > 0));
+  const resolvedDecision: 'paid_with_receipt' | 'not_paid' | null =
+    isVipFree || isVerifiedPaid
+      ? 'paid_with_receipt'
+      : paymentDecision ?? appointment.clientPaymentChoice ?? null;
+
+  const effectiveAppointment: Appointment = {
+    ...appointment,
+    clientPaymentChoice: resolvedDecision ?? undefined,
+    paymentMethod:
+      resolvedDecision === 'paid_with_receipt'
+        ? 'pix'
+        : resolvedDecision === 'not_paid'
+        ? 'presencial'
+        : appointment.paymentMethod,
+  };
+
+  const paymentSummary = getWhatsAppPaymentSummaryLines(effectiveAppointment);
+  const isDecisionPending = !isVipFree && !isVerifiedPaid && resolvedDecision === null;
 
   const ownerPhone = atelierConfig?.mainWhatsApp || atelierConfig?.phone || '(21) 97425-6339';
   const barberPhone = barber?.phone || ownerPhone;
@@ -42,11 +90,39 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
   // Determine main destination phone
   const primaryPhone = destination === 'barber' ? barberPhone : ownerPhone;
 
-  const primaryWhatsappUrl = formatBarberWhatsAppUrl(primaryPhone, appointment);
-  const barberWhatsappUrl = formatBarberWhatsAppUrl(barberPhone, appointment);
+  const primaryWhatsappUrl = formatBarberWhatsAppUrl(primaryPhone, effectiveAppointment);
+  const barberWhatsappUrl = formatBarberWhatsAppUrl(barberPhone, effectiveAppointment);
 
   const shopName = atelierConfig?.name || 'Barbearia IMPERADOR';
   const shopLocation = `${atelierConfig?.address || 'Rio de Janeiro'} · ${atelierConfig?.city || 'Rio de Janeiro - RJ'}`;
+
+  const handleSelectPaidWithReceipt = () => {
+    setPaymentDecision('paid_with_receipt');
+    setShowPixCard(true);
+    const defaultPixAmt =
+      appointment.pixAmount && appointment.pixAmount > 0
+        ? appointment.pixAmount
+        : appointment.specialDateFee && appointment.specialDateFee > 0
+        ? appointment.specialDateFee
+        : appointment.price;
+    const defaultType: 'sinal' | 'total' =
+      defaultPixAmt < appointment.price ? 'sinal' : 'total';
+    onPaymentDecision?.(appointment.id, 'paid_with_receipt', {
+      paymentMethod: 'pix',
+      paymentType: defaultType,
+      pixAmount: defaultPixAmt,
+    });
+  };
+
+  const handleSelectNotPaid = () => {
+    setPaymentDecision('not_paid');
+    setShowPixCard(false);
+    onPaymentDecision?.(appointment.id, 'not_paid', {
+      paymentMethod: 'presencial',
+      paymentType: 'presencial',
+      pixAmount: 0,
+    });
+  };
 
   const handleShare = () => {
     const text = `Agendamento ${shopName} confirmado! Código: ${appointment.id} em ${appointment.dateFormatted} às ${appointment.time}. Local: ${shopLocation}.`;
@@ -56,7 +132,6 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
   };
 
   const handleDownloadCalendar = () => {
-    // Generate clean ICS file for calendar integration
     const icsContent = `BEGIN:VCALENDAR
 VERSION:2.0
 PRODID:-//${shopName}//Agendamento VIP//PT
@@ -104,19 +179,18 @@ END:VCALENDAR`;
               <CheckCircle2 className="w-8 h-8" />
             </div>
             <span className="text-[11px] font-bold tracking-[0.08em] uppercase text-[#F59E0B] block">
-              Reserva Confirmada com Sucesso
+              Reserva Confirmada · Horário Reservado
             </span>
             <h2 className="text-2xl font-extrabold tracking-tight text-[#F3F4F6]">
               {shopName}
             </h2>
             <p className="text-xs text-[#9CA3AF]">
-              Seu horário foi reservado exclusivamente na {shopName} ({atelierConfig?.city || 'Rio de Janeiro - RJ'}).
+              Seu horário das <strong className="text-[#F3F4F6]">{appointment.time}</strong> foi travado exclusivamente na sua agenda ({atelierConfig?.city || 'Rio de Janeiro - RJ'}).
             </p>
           </div>
 
           {/* Luxury VIP Pass Card */}
           <div className="relative rounded-xl bg-[#1D2125] border border-[#F59E0B]/30 p-5 space-y-4 shadow-xl">
-            {/* Pass Top Ribbon */}
             <div className="flex items-center justify-between border-b border-white/[0.08] pb-3">
               <div className="flex items-center gap-2">
                 <Crown className="w-4 h-4 text-[#F59E0B]" />
@@ -129,7 +203,6 @@ END:VCALENDAR`;
               </span>
             </div>
 
-            {/* Service & Details */}
             <div className="space-y-2.5 text-xs">
               <div className="flex items-start justify-between gap-2">
                 <div>
@@ -137,7 +210,7 @@ END:VCALENDAR`;
                   <strong className="text-sm font-bold text-[#F3F4F6]">{appointment.serviceName}</strong>
                   {appointment.specialDateFee && appointment.specialDateFee > 0 && (
                     <span className="block text-[11px] text-[#F59E0B] font-semibold mt-0.5">
-                      + {appointment.specialDateFeeLabel || 'Taxa Especial de Data'}:{' '}
+                      + Taxa p/ marcar a vez (à parte, não abate o serviço):{' '}
                       {formatCurrencyBRL(appointment.specialDateFee)}
                     </span>
                   )}
@@ -148,7 +221,7 @@ END:VCALENDAR`;
                   </span>
                   {appointment.specialDateFee && appointment.specialDateFee > 0 && (
                     <span className="text-[10px] text-[#9CA3AF] font-mono block">
-                      Serviço: {formatCurrencyBRL(appointment.baseServicePrice ?? Math.max(0, appointment.price - appointment.specialDateFee))}
+                      Serviço: {formatCurrencyBRL(appointment.baseServicePrice ?? Math.max(0, appointment.price - appointment.specialDateFee))} · Taxa à parte: {formatCurrencyBRL(appointment.specialDateFee)}
                     </span>
                   )}
                 </div>
@@ -177,7 +250,6 @@ END:VCALENDAR`;
               </div>
             </div>
 
-            {/* Dynamic Barcode Simulation */}
             <div className="pt-2 border-t border-white/[0.08] flex flex-col items-center">
               <div className="h-9 w-full flex items-center justify-between px-3 opacity-70">
                 {[...Array(38)].map((_, i) => (
@@ -197,38 +269,154 @@ END:VCALENDAR`;
             </div>
           </div>
 
-          {/* Pix QR Code & Copia e Cola Integration */}
-          <PixPaymentCard
-            totalAmount={appointment.price}
-            appointmentId={appointment.id}
-            pixConfig={pixConfig}
-            initialPaymentType={appointment.paymentType === 'sinal' ? 'sinal' : 'total'}
-            customDepositAmount={
-              appointment.specialDateFee && appointment.specialDateFee > 0 && (appointment.baseServicePrice ?? 0) > 0
-                ? appointment.specialDateFee
-                : undefined
-            }
-            customDepositLabel={
-              appointment.specialDateFee && appointment.specialDateFee > 0
-                ? 'Taxa de Reserva (Data Especial)'
-                : undefined
-            }
-            customTotalLabel={
-              appointment.specialDateFee && appointment.specialDateFee > 0
-                ? (appointment.baseServicePrice ?? 0) > 0
-                  ? 'Total (Serviço + Taxa)'
-                  : appointment.specialDateFeeLabel || 'Taxa Especial de Reserva'
-                : undefined
-            }
-            hideSinalToggle={Boolean(appointment.coveredByVipPlan && appointment.specialDateFee)}
-            alreadyPaid={appointment.pixStatus === 'paid' || appointment.paymentStatus === 'paid'}
-            whatsappReceiptUrl={primaryWhatsappUrl}
-            onPaymentConfirmed={(type, amount) => {
-              if (onPixPaymentConfirmed) {
-                onPixPaymentConfirmed(appointment.id, type, amount);
+          {/* STEP POST-CONFIRMATION: PAYMENT CONFIRMATION (PAID + RECEIPT VS NOT PAID) */}
+          {!isVipFree && !isVerifiedPaid && (
+            <div className="p-4 rounded-xl bg-[#181B20] border-2 border-[#F59E0B]/50 space-y-3 shadow-lg">
+              <div className="space-y-1">
+                <span className="text-[10px] font-black uppercase tracking-wider text-[#F59E0B] flex items-center gap-1.5">
+                  <AlertCircle className="w-3.5 h-3.5" />
+                  <span>Confirmação de Pagamento (Obrigatório p/ WhatsApp)</span>
+                </span>
+                <h3 className="text-sm font-extrabold text-[#F3F4F6]">
+                  Você já realizou o pagamento deste serviço?
+                </h3>
+                <p className="text-[11px] text-[#9CA3AF] leading-snug">
+                  Informe abaixo para a notificação chegar no WhatsApp da barbearia com clareza se o serviço está <strong className="text-white">PAGO (com comprovante)</strong> ou <strong className="text-white">AINDA NÃO PAGO</strong>.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={handleSelectPaidWithReceipt}
+                  className={`p-3 rounded-xl border text-left transition-all flex items-start gap-2.5 active:scale-[0.98] ${
+                    resolvedDecision === 'paid_with_receipt'
+                      ? 'bg-[#142318] border-[#25D366] ring-1 ring-[#25D366]/60 shadow-md'
+                      : 'bg-[#121314] border-white/10 hover:border-[#25D366]/50'
+                  }`}
+                >
+                  <div className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 mt-0.5 ${
+                    resolvedDecision === 'paid_with_receipt'
+                      ? 'bg-[#25D366] text-[#052e16]'
+                      : 'bg-white/10 text-[#9CA3AF]'
+                  }`}>
+                    <CheckCircle2 className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <strong className="text-xs font-black text-white block">
+                      Serviço Pago (Pix)
+                    </strong>
+                    <span className="text-[10px] text-[#A7F3D0]/85 block mt-0.5 leading-tight">
+                      Vou enviar o comprovante no WhatsApp agora
+                    </span>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleSelectNotPaid}
+                  className={`p-3 rounded-xl border text-left transition-all flex items-start gap-2.5 active:scale-[0.98] ${
+                    resolvedDecision === 'not_paid'
+                      ? 'bg-[#221A10] border-[#F59E0B] ring-1 ring-[#F59E0B]/60 shadow-md'
+                      : 'bg-[#121314] border-white/10 hover:border-[#F59E0B]/50'
+                  }`}
+                >
+                  <div className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 mt-0.5 ${
+                    resolvedDecision === 'not_paid'
+                      ? 'bg-[#F59E0B] text-[#0C0D0E]'
+                      : 'bg-white/10 text-[#9CA3AF]'
+                  }`}>
+                    <Clock className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <strong className="text-xs font-black text-white block">
+                      Serviço Ainda Não Pago
+                    </strong>
+                    <span className="text-[10px] text-[#d8c3ad] block mt-0.5 leading-tight">
+                      Pagar depois ou presencialmente na barbearia
+                    </span>
+                  </div>
+                </button>
+              </div>
+
+              {resolvedDecision === 'paid_with_receipt' && (
+                <div className="p-2.5 rounded-lg bg-[#142318] border border-[#25D366]/40 flex items-start justify-between gap-2 text-[11px] text-[#86efac]">
+                  <div className="flex items-start gap-2">
+                    <Paperclip className="w-4 h-4 text-[#25D366] shrink-0 mt-0.5" />
+                    <span>
+                      Marcado como <strong className="text-white">Serviço Pago</strong>! Ao abrir o WhatsApp abaixo, anexe a foto ou PDF do comprovante na conversa.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowPixCard((prev) => !prev)}
+                    className="text-[10px] font-bold text-[#FBBF24] hover:underline shrink-0 flex items-center gap-1"
+                  >
+                    <QrCode className="w-3 h-3" />
+                    <span>{showPixCard ? 'Ocultar Pix' : 'Ver QR Pix'}</span>
+                  </button>
+                </div>
+              )}
+
+              {resolvedDecision === 'not_paid' && (
+                <div className="p-2.5 rounded-lg bg-[#221A10] border border-[#F59E0B]/35 flex items-start justify-between gap-2 text-[11px] text-[#FDE68A]">
+                  <div className="flex items-start gap-2">
+                    <Clock className="w-4 h-4 text-[#F59E0B] shrink-0 mt-0.5" />
+                    <span>
+                      Marcado como <strong className="text-white">Serviço Ainda Não Pago</strong>. A mensagem no WhatsApp avisará que o pagamento será feito depois/no local.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowPixCard((prev) => !prev)}
+                    className="text-[10px] font-bold text-[#FBBF24] hover:underline shrink-0 flex items-center gap-1"
+                  >
+                    <QrCode className="w-3 h-3" />
+                    <span>{showPixCard ? 'Ocultar Pix' : 'Pagar Pix'}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Pix QR Code & Copia e Cola Integration (shown when paying/paid via Pix or toggled) */}
+          {(showPixCard || isVerifiedPaid) && !isVipFree && (
+            <PixPaymentCard
+              totalAmount={appointment.price}
+              appointmentId={appointment.id}
+              pixConfig={pixConfig}
+              initialPaymentType={appointment.paymentType === 'sinal' ? 'sinal' : 'total'}
+              customDepositAmount={
+                appointment.specialDateFee && appointment.specialDateFee > 0 && (appointment.baseServicePrice ?? 0) > 0
+                  ? appointment.specialDateFee
+                  : undefined
               }
-            }}
-          />
+              customDepositLabel={
+                appointment.specialDateFee && appointment.specialDateFee > 0
+                  ? 'Taxa p/ Marcar a Vez (À Parte do Serviço)'
+                  : undefined
+              }
+              customTotalLabel={
+                appointment.specialDateFee && appointment.specialDateFee > 0
+                  ? (appointment.baseServicePrice ?? 0) > 0
+                    ? 'Total (Serviço + Taxa à Parte)'
+                    : appointment.specialDateFeeLabel || 'Taxa p/ Marcar a Vez (À Parte)'
+                  : undefined
+              }
+              depositNotice={
+                appointment.specialDateFee && appointment.specialDateFee > 0
+                  ? 'Atenção: esta taxa é cobrada à parte apenas para marcar a vez — ela NÃO paga nem desconta o valor do serviço.'
+                  : undefined
+              }
+              hideSinalToggle={Boolean(appointment.coveredByVipPlan && appointment.specialDateFee)}
+              alreadyPaid={isVerifiedPaid}
+              whatsappReceiptUrl={primaryWhatsappUrl}
+              onPaymentConfirmed={(type, amount) => {
+                setPaymentDecision('paid_with_receipt');
+                onPixPaymentConfirmed?.(appointment.id, type, amount);
+              }}
+            />
+          )}
 
           {/* Action Strip: Calendar Export & Share */}
           <div className="grid grid-cols-2 gap-2.5">
@@ -259,16 +447,16 @@ END:VCALENDAR`;
                 </span>
                 <strong className="text-[#86efac] font-black text-xs uppercase tracking-wide flex items-center gap-1.5">
                   <Sparkles className="w-3.5 h-3.5 text-[#25D366]" />
-                  <span>WhatsApp Conectado aos Agendamentos</span>
+                  <span>Notificar no WhatsApp</span>
                 </strong>
               </div>
               <span className="text-[10px] font-mono font-bold text-[#25D366] bg-[#25D366]/10 px-2 py-0.5 rounded border border-[#25D366]/30 flex items-center gap-1">
                 <Check className="w-3 h-3 stroke-[3]" />
-                <span>Pronto p/ Envio</span>
+                <span>{isDecisionPending ? 'Aguardando Confirmação' : 'Pronto p/ Envio'}</span>
               </span>
             </div>
 
-            {/* Recipient info pill with registered WhatsApp */}
+            {/* Recipient info */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between bg-[#0C0D0E]/80 p-3 rounded-lg border border-[#25D366]/30 gap-2">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-full bg-[#25D366]/20 text-[#25D366] flex items-center justify-center font-bold shrink-0 border border-[#25D366]/40">
@@ -288,10 +476,21 @@ END:VCALENDAR`;
                 </div>
               </div>
               <div className="text-left sm:text-right pl-13 sm:pl-0">
-                <span className="text-[10px] text-[#9CA3AF] block">Status do Disparo</span>
-                <span className="text-xs text-[#86efac] font-mono font-bold flex items-center gap-1 sm:justify-end">
-                  <span className="w-2 h-2 rounded-full bg-[#25D366] inline-block animate-pulse"></span>
-                  Conexão Ativa
+                <span className="text-[10px] text-[#9CA3AF] block">Situação Informada</span>
+                <span
+                  className={`text-xs font-mono font-bold flex items-center gap-1 sm:justify-end ${
+                    isDecisionPending
+                      ? 'text-[#FBBF24]'
+                      : resolvedDecision === 'paid_with_receipt'
+                      ? 'text-[#86efac]'
+                      : 'text-[#FBBF24]'
+                  }`}
+                >
+                  {isDecisionPending
+                    ? 'Escolha acima'
+                    : resolvedDecision === 'paid_with_receipt'
+                    ? 'Serviço Pago'
+                    : 'Ainda Não Pago'}
                 </span>
               </div>
             </div>
@@ -301,12 +500,12 @@ END:VCALENDAR`;
               <div className="flex items-center justify-between text-[11px] text-[#A7F3D0]/70">
                 <span className="flex items-center gap-1 font-semibold text-[#86efac]">
                   <MessageCircle className="w-3.5 h-3.5" />
-                  Mensagem Formatada Pronta:
+                  Mensagem que chegará no WhatsApp:
                 </span>
                 <button
                   type="button"
                   onClick={() => {
-                    navigator.clipboard.writeText(formatBarberWhatsAppMessage(appointment));
+                    navigator.clipboard.writeText(formatBarberWhatsAppMessage(effectiveAppointment));
                     setCopiedMsg(true);
                     setTimeout(() => setCopiedMsg(false), 2500);
                   }}
@@ -322,46 +521,62 @@ END:VCALENDAR`;
                 <p>👤 Cliente: <strong className="text-white">{appointment.clientName}</strong> ({appointment.clientPhone})</p>
                 <p>✂️ Serviço: <strong className="text-[#FBBF24]">{appointment.serviceName}</strong></p>
                 {appointment.specialDateFee && appointment.specialDateFee > 0 && (
-                  <p>✨ Taxa Especial da Data: <strong className="text-[#FBBF24]">+ {formatCurrencyBRL(appointment.specialDateFee)}</strong></p>
+                  <p>✨ Taxa p/ Marcar a Vez (À Parte): <strong className="text-[#FBBF24]">+ {formatCurrencyBRL(appointment.specialDateFee)}</strong> <span className="text-[#9CA3AF]">(não abate do serviço)</span></p>
                 )}
-                <p>📅 Data: {appointment.dateFormatted} às {appointment.time}</p>
+                <p>📅 Data: {appointment.dateFormatted} às {appointment.time} (Horário já reservado)</p>
                 <p>💰 Valor Total: {formatCurrencyBRL(appointment.price)}</p>
+                <p className={paymentSummary.isPaidDeclaration ? 'text-[#86efac] font-bold' : 'text-[#FBBF24] font-bold'}>
+                  💳 Status do Pagamento: {paymentSummary.statusLabel}
+                </p>
+                {paymentSummary.receiptLine && (
+                  <p className="text-white">📎 Comprovante / Obs: {paymentSummary.receiptLine}</p>
+                )}
                 <p className="text-[10px] text-[#A7F3D0]/60 pt-1 border-t border-white/10">
                   🔖 Código: #{appointment.id}
                 </p>
               </div>
             </div>
 
-            <p className="text-[11px] text-[#A7F3D0]/80 leading-relaxed">
-              O agendamento já está confirmado no sistema. Ao tocar no botão abaixo, o WhatsApp abrirá diretamente com a mensagem acima preenchida para o número <strong>{primaryPhone}</strong>:
-            </p>
-
             {/* Direct WhatsApp Action Button */}
-            <div className="flex flex-col gap-2">
-              <a
-                href={primaryWhatsappUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="w-full h-12 rounded-xl bg-[#25D366] hover:bg-[#20ba59] active:scale-[0.98] text-[#0C0D0E] font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-[0_4px_25px_rgba(37,211,102,0.45)] transition-all"
-              >
-                <MessageCircle className="w-4 h-4 fill-current" />
-                <span>Abrir WhatsApp Agora ({primaryPhone})</span>
-                <ExternalLink className="w-3.5 h-3.5 opacity-70" />
-              </a>
-
-              {/* Secondary button if owner and barber numbers are different */}
-              {destination === 'owner' && barber?.phone && barber.phone !== ownerPhone && (
+            {isDecisionPending ? (
+              <div className="p-3 rounded-xl bg-[#221A10] border border-[#F59E0B]/50 text-center space-y-1">
+                <strong className="text-xs text-[#FBBF24] block">
+                  Selecione acima: &ldquo;Serviço Pago (Pix)&rdquo; ou &ldquo;Serviço Ainda Não Pago&rdquo;
+                </strong>
+                <span className="text-[11px] text-[#d8c3ad] block">
+                  Assim o botão do WhatsApp enviará o aviso exato para o barbeiro.
+                </span>
+              </div>
+            ) : (
+              <div className="flex flex-col gap-2">
                 <a
-                  href={barberWhatsappUrl}
+                  href={primaryWhatsappUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="w-full h-9 rounded-lg bg-[#0C0D0E] hover:bg-[#181a1c] text-[#A7F3D0] border border-[#25D366]/40 font-bold text-[11px] flex items-center justify-center gap-1.5 transition-colors"
+                  className="w-full h-12 rounded-xl bg-[#25D366] hover:bg-[#20ba59] active:scale-[0.98] text-[#0C0D0E] font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-[0_4px_25px_rgba(37,211,102,0.45)] transition-all px-3 text-center"
                 >
-                  <Scissors className="w-3.5 h-3.5 text-[#25D366]" />
-                  <span>Notificar também no WhatsApp de {appointment.barberName.split(' ')[0]} ({barber.phone})</span>
+                  <MessageCircle className="w-4 h-4 fill-current shrink-0" />
+                  <span>
+                    {resolvedDecision === 'paid_with_receipt'
+                      ? 'Abrir WhatsApp e Mandar Comprovante'
+                      : 'Abrir WhatsApp (Serviço Ainda Não Pago)'}
+                  </span>
+                  <ExternalLink className="w-3.5 h-3.5 opacity-70 shrink-0" />
                 </a>
-              )}
-            </div>
+
+                {destination === 'owner' && barber?.phone && barber.phone !== ownerPhone && (
+                  <a
+                    href={barberWhatsappUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full h-9 rounded-lg bg-[#0C0D0E] hover:bg-[#181a1c] text-[#A7F3D0] border border-[#25D366]/40 font-bold text-[11px] flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <Scissors className="w-3.5 h-3.5 text-[#25D366]" />
+                    <span>Notificar também no WhatsApp de {appointment.barberName.split(' ')[0]} ({barber.phone})</span>
+                  </a>
+                )}
+              </div>
+            )}
           </div>
 
           {/* WhatsApp Reminder Toggle */}
@@ -403,3 +618,4 @@ END:VCALENDAR`;
     </div>
   );
 };
+

@@ -39,6 +39,7 @@ interface BarberPortalScreenProps {
   notifications: BarberNotification[];
   onUpdateNotifications: (notifications: BarberNotification[]) => void;
   blockedSlots: BlockedSlot[];
+  bookedSlotKeys?: string[];
   onUpdateBlockedSlots: (blocked: BlockedSlot[]) => void;
   baseTimeSlots: string[];
   blockedClients?: BlockedClient[];
@@ -69,6 +70,7 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
   notifications,
   onUpdateNotifications,
   blockedSlots,
+  bookedSlotKeys = [],
   onUpdateBlockedSlots,
   baseTimeSlots,
   blockedClients = [],
@@ -526,6 +528,16 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
                                   <span>Pago</span>
                                 </button>
                               </div>
+                              {!isPaidNotif && matchingAppt.clientPaymentChoice === 'paid_with_receipt' && (
+                                <span className="text-[10px] font-bold text-[#86efac] bg-[#142318] border border-[#25D366]/40 px-2 py-0.5 rounded">
+                                  ⚡ Cliente informou Pix PAGO · Conferir comprovante no Zap
+                                </span>
+                              )}
+                              {!isPaidNotif && matchingAppt.clientPaymentChoice === 'not_paid' && (
+                                <span className="text-[10px] font-bold text-[#FDE68A] bg-[#221A10] border border-[#F59E0B]/35 px-2 py-0.5 rounded">
+                                  ⏳ Cliente marcou: Ainda Não Pago
+                                </span>
+                              )}
                             </div>
                           )}
                         </div>
@@ -715,6 +727,16 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
                               Presencial (Balcão)
                             </span>
                           )}
+                          {!isPaid && appt.clientPaymentChoice === 'paid_with_receipt' && (
+                            <span className="text-[10px] font-bold text-[#86efac] bg-[#142318] border border-[#25D366]/40 px-2 py-0.5 rounded">
+                              ⚡ Pix Pago informado · Conferir comprovante no Zap
+                            </span>
+                          )}
+                          {!isPaid && appt.clientPaymentChoice === 'not_paid' && (
+                            <span className="text-[10px] font-bold text-[#FDE68A] bg-[#221A10] border border-[#F59E0B]/35 px-2 py-0.5 rounded">
+                              ⏳ Cliente informou: Ainda Não Pago
+                            </span>
+                          )}
                         </div>
 
                         {/* Service Result Photos attached by Barber (visible in Client Profile) */}
@@ -855,7 +877,15 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
                   const activeAppt = myAppointments.find(
                     (a) => a.date === selectedBlockDate && a.time === time && (a.status === 'confirmed' || a.status === 'in_progress')
                   );
-                  const isBooked = Boolean(activeAppt);
+                  const isCloudBooked = bookedSlotKeys.some((key) => {
+                    const [bId, bDate, bTime] = key.split('|');
+                    return (
+                      bDate === selectedBlockDate &&
+                      bTime === time &&
+                      (bId === currentBarber.id || bId === 'any-master' || bId === 'any-barber')
+                    );
+                  });
+                  const isBooked = Boolean(activeAppt) || isCloudBooked;
                   const isInProgress = activeAppt?.status === 'in_progress';
 
                   return (

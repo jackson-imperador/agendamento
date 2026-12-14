@@ -235,6 +235,10 @@
           "type": "string",
           "enum": ["pending", "paid"]
         },
+        "clientPaymentChoice": {
+          "type": "string",
+          "enum": ["paid_with_receipt", "not_paid"]
+        },
         "clientName": {
           "type": "string",
           "maxLength": 120

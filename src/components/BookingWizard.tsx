@@ -108,6 +108,12 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
 
   const [selectedTime, setSelectedTime] = useState<string>(preselectedTime || '14:00');
 
+  const selectedSlotStatus = useMemo(
+    () => computedSlots.find((s) => s.time === selectedTime)?.status,
+    [computedSlots, selectedTime]
+  );
+  const isSelectedSlotAvailable = selectedSlotStatus === 'available';
+
   const goToStepFast = (nextStep: number) => {
     setCurrentStep(nextStep);
     requestAnimationFrame(() => {
@@ -359,6 +365,9 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
       triggerBookingAuthGate(selectedService.id);
       return;
     }
+    if (currentStep === 3 && !isSelectedSlotAvailable) {
+      return;
+    }
     if (currentStep < 4) {
       goToStepFast(currentStep + 1);
     }
@@ -492,6 +501,9 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
     if (isClientBlocked) {
       return;
     }
+    if (!isSelectedSlotAvailable) {
+      return;
+    }
     if (isPaymentRequiredForBooking && !isPixPaid) {
       return;
     }
@@ -531,6 +543,17 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
       const isFreeVipOnly = isCoveredByActiveVip && specialFeeAmount === 0;
       const finalAppointmentPrice = specialFeeAmount > 0 ? totalBookingAmount : selectedService.price;
 
+      // Always assign a concrete available barber so that slot is locked everywhere cleanly
+      const assignedBarber =
+        selectedBarber ||
+        barbers.find((b) =>
+          computeSlotAvailability(baseTimeSlots, selectedDate, b.id, appointments, blockedSlots).some(
+            (s) => s.time === selectedTime && s.status === 'available'
+          )
+        ) ||
+        barbers[0] ||
+        null;
+
       const resolvedName = currentUser.name.trim() || clientName.trim() || 'Cliente';
       const resolvedPhone = currentUser.phone.trim() || clientPhone.trim() || '(21) 97425-6339';
 
@@ -538,8 +561,8 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
         id: `IMP-${Math.floor(1000 + Math.random() * 9000)}`,
         serviceId: selectedService.id,
         serviceName: selectedService.name,
-        barberId: selectedBarber ? selectedBarber.id : 'any-barber',
-        barberName: selectedBarber ? selectedBarber.name : 'Barbeiro Designado',
+        barberId: assignedBarber ? assignedBarber.id : 'any-master',
+        barberName: assignedBarber ? assignedBarber.name : 'Barbeiro Designado',
         date: selectedDate,
         dateFormatted: selectedDateObj ? selectedDateObj.label : selectedDate,
         time: selectedTime,
@@ -554,6 +577,11 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
         pixAmount: pixAmountVal,
         pixStatus: isFreeVipOnly ? 'paid' : 'pending',
         paymentStatus: isFreeVipOnly ? 'paid' : 'pending',
+        clientPaymentChoice: isFreeVipOnly
+          ? undefined
+          : isPixPaid && resolvedPaymentMethod === 'pix'
+          ? 'paid_with_receipt'
+          : undefined,
         clientName: resolvedName,
         clientPhone: resolvedPhone,
         clientNotes:
@@ -569,6 +597,8 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
         createdAt: new Date().toISOString()
       };
       setIsSubmitting(false);
+      setIsPixPaid(false);
+      setCurrentStep(1);
       onBookingConfirmed(newAppt);
     }, 600);
   };
@@ -954,7 +984,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                         )}
                         {dateSpecialFee.active && (
                           <span className="mt-1 text-[8px] font-black uppercase px-1.5 py-0.5 rounded bg-[#F59E0B]/20 text-[#FBBF24] border border-[#F59E0B]/40">
-                            +{formatCurrencyBRL(dateSpecialFee.amount).replace(',00', '')} taxa
+                            +{formatCurrencyBRL(dateSpecialFee.amount).replace(',00', '')} à parte
                           </span>
                         )}
                         {/* Mini date occupancy pill */}
@@ -983,15 +1013,17 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                     <Sparkles className="w-4 h-4 text-[#F59E0B] shrink-0 mt-0.5" />
                     <div className="space-y-0.5">
                       <strong className="block text-[#FBBF24]">
-                        {specialDateFeeInfo.label}: + {formatCurrencyBRL(specialDateFeeInfo.amount)}
+                        {specialDateFeeInfo.label}: + {formatCurrencyBRL(specialDateFeeInfo.amount)} (À Parte)
                       </strong>
                       <p className="text-[11px] text-[#d8c3ad] leading-snug">
-                        Para agendamentos nesta data especial, além do serviço ({formatCurrencyBRL(effectiveServicePrice)}), é cobrada uma taxa simbólica de reserva de{' '}
-                        <strong className="text-white">{formatCurrencyBRL(specialDateFeeInfo.amount)}</strong>
+                        <strong className="text-white">Importante:</strong> este valor de{' '}
+                        <strong className="text-[#FBBF24]">{formatCurrencyBRL(specialDateFeeInfo.amount)}</strong> é cobrado{' '}
+                        <strong className="text-white">à parte</strong> apenas para <strong className="text-white">marcar a vez / garantir sua vaga</strong> — ele{' '}
+                        <strong className="text-white">NÃO paga nem desconta</strong> do valor do serviço ({formatCurrencyBRL(effectiveServicePrice)})
                         {effectiveServicePrice > 0 && (
-                          <> (Total: <strong className="text-[#FBBF24]">{formatCurrencyBRL(totalBookingAmount)}</strong>)</>
+                          <> (Total: Serviço {formatCurrencyBRL(effectiveServicePrice)} + Taxa {formatCurrencyBRL(specialDateFeeInfo.amount)} = <strong className="text-[#FBBF24]">{formatCurrencyBRL(totalBookingAmount)}</strong>)</>
                         )}
-                        {specialDateFeeInfo.requireUpfrontPix && ' com pagamento prévio via Pix para garantir a vaga.'}
+                        {specialDateFeeInfo.requireUpfrontPix && ', exigindo Pix prévio para confirmar.'}
                       </p>
                     </div>
                   </div>
@@ -1193,6 +1225,15 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
               </div>
 
               {/* Actions */}
+              {!isSelectedSlotAvailable && (
+                <div className="p-3 rounded-xl bg-amber-950/50 border border-[#F59E0B]/40 text-xs text-[#FDE68A] flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 text-[#F59E0B] shrink-0" />
+                  <span>
+                    Todos os horários deste dia já estão reservados ou bloqueados. Escolha outro dia acima.
+                  </span>
+                </div>
+              )}
+
               <div className="pt-4 flex items-center justify-between border-t border-white/[0.05]">
                 <button
                   onClick={handlePrevStep}
@@ -1202,9 +1243,14 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                 </button>
                 <button
                   onClick={handleNextStep}
-                  className="h-[48px] px-6 rounded-md bg-[#F59E0B] text-[#0C0D0E] font-bold text-sm flex items-center gap-2 hover:bg-[#D97706] transition-all shadow-[0_4px_16px_rgba(245,158,11,0.2)] active:scale-[0.98]"
+                  disabled={!isSelectedSlotAvailable}
+                  className={`h-[48px] px-6 rounded-md font-bold text-sm flex items-center gap-2 transition-all ${
+                    isSelectedSlotAvailable
+                      ? 'bg-[#F59E0B] text-[#0C0D0E] hover:bg-[#D97706] shadow-[0_4px_16px_rgba(245,158,11,0.2)] active:scale-[0.98]'
+                      : 'bg-[#1D2125] text-[#9CA3AF] border border-white/10 cursor-not-allowed opacity-70'
+                  }`}
                 >
-                  <span>Revisar Agendamento</span>
+                  <span>{isSelectedSlotAvailable ? 'Revisar Agendamento' : 'Escolha um Horário Livre'}</span>
                   <ChevronRight className="w-4 h-4 stroke-[2.5]" />
                 </button>
               </div>
@@ -1232,7 +1278,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                   </div>
                   <div className="text-right shrink-0">
                     <span className="text-xs text-[#9CA3AF] block">
-                      {specialFeeAmount > 0 ? 'Total (Serviço + Taxa)' : 'Valor do Serviço'}
+                      {specialFeeAmount > 0 ? 'Total (Serviço + Taxa à parte)' : 'Valor do Serviço'}
                     </span>
                     <span className="text-2xl font-extrabold text-[#FBBF24] font-mono tabular-nums">
                       {formatCurrencyBRL(specialFeeAmount > 0 ? totalBookingAmount : selectedService.price)}
@@ -1243,7 +1289,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                           Serviço: {isCoveredByActiveVip ? 'R$ 0,00 (VIP)' : formatCurrencyBRL(selectedService.price)}
                         </span>
                         <span className="block text-[#F59E0B]">
-                          + Taxa da Data: {formatCurrencyBRL(specialFeeAmount)}
+                          + Taxa p/ marcar a vez (à parte): {formatCurrencyBRL(specialFeeAmount)}
                         </span>
                       </div>
                     )}
@@ -1665,8 +1711,8 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                             Corte coberto pelo plano {bookingVipValidation.planName} (R$ 0,00)
                           </strong>
                           <span className="text-[11px] text-[#A7F3D0]/90">
-                            Para esta data especial, aplique-se apenas a {specialDateFeeInfo.label} no valor de{' '}
-                            <strong className="text-[#FBBF24]">{formatCurrencyBRL(specialFeeAmount)}</strong> via Pix.
+                            Para marcar a vez nesta data, aplica-se a taxa à parte ({specialDateFeeInfo.label}) no valor de{' '}
+                            <strong className="text-[#FBBF24]">{formatCurrencyBRL(specialFeeAmount)}</strong> via Pix (não referente ao corte).
                           </span>
                         </div>
                       </div>
@@ -1678,15 +1724,15 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                         <div>
                           <strong className="block text-[#FBBF24]">
                             {specialFeeAmount > 0
-                              ? `${specialDateFeeInfo.label} (${formatCurrencyBRL(specialFeeAmount)} além do serviço)`
+                              ? `Taxa p/ Marcar a Vez: ${formatCurrencyBRL(specialFeeAmount)} (Cobrada À Parte — não paga o serviço)`
                               : 'Agendamento mediante pagamento antecipado'}
                           </strong>
                           <span className="text-[11px] text-[#d8c3ad]">
                             {specialFeeAmount > 0 && effectiveServicePrice > 0 ? (
                               <>
-                                Para agendar entre estas datas, pague via Pix a taxa simbólica de{' '}
-                                <strong className="text-white">{formatCurrencyBRL(specialFeeAmount)}</strong> (ou o total de{' '}
-                                <strong className="text-white">{formatCurrencyBRL(totalBookingAmount)}</strong>), toque em{' '}
+                                Esse valor de <strong className="text-white">{formatCurrencyBRL(specialFeeAmount)}</strong> é apenas para marcar a vez e garantir seu horário —{' '}
+                                <strong className="text-white">ele NÃO abate nem paga o serviço</strong> ({formatCurrencyBRL(effectiveServicePrice)}, que continua pago à parte na barbearia, ou pague tudo junto de{' '}
+                                <strong className="text-white">{formatCurrencyBRL(totalBookingAmount)}</strong> no Pix). Após transferir, toque em{' '}
                                 <strong>&ldquo;Informar Pix Realizado&rdquo;</strong> e envie o comprovante no WhatsApp.
                               </>
                             ) : (
@@ -1728,7 +1774,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                         >
                           <div className="flex items-center justify-between mb-1.5">
                             <span className="text-[10px] font-bold uppercase tracking-wider text-[#F59E0B] bg-[#F59E0B]/10 px-2 py-0.5 rounded">
-                              {specialFeeAmount > 0 ? 'Taxa de Reserva' : isPaymentRequiredForBooking ? 'Pix Reserva' : 'Opcional'}
+                              {specialFeeAmount > 0 ? 'Só p/ Marcar a Vez' : isPaymentRequiredForBooking ? 'Pix Reserva' : 'Opcional'}
                             </span>
                             <div className={`w-4 h-4 rounded-full border flex items-center justify-center ${
                               paymentOption === 'pix-sinal' ? 'border-[#F59E0B] bg-[#F59E0B]' : 'border-white/30'
@@ -1738,7 +1784,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                           </div>
                           <strong className="text-xs text-[#F3F4F6] block">
                             {specialFeeAmount > 0
-                              ? 'Pagar Taxa Simbólica Agora'
+                              ? 'Pagar Só a Taxa de Agendamento (À Parte)'
                               : `Sinal de Reserva (${pixConfig.depositPercentage}%)`}
                           </strong>
                           <span className="text-sm font-black text-[#FBBF24] font-mono block mt-0.5">
@@ -1748,9 +1794,9 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                                 : selectedService.price * ((pixConfig.depositPercentage || 50) / 100)
                             )}
                           </span>
-                          <span className="text-[10px] text-[#9CA3AF] mt-1 block">
+                          <span className="text-[10px] text-[#9CA3AF] mt-1 block leading-tight">
                             {specialFeeAmount > 0
-                              ? `+ ${formatCurrencyBRL(effectiveServicePrice)} do serviço no dia`
+                              ? `NÃO paga o serviço · Pague + ${formatCurrencyBRL(effectiveServicePrice)} do serviço no dia`
                               : 'Garante a vaga prioritária'}
                           </span>
                         </div>
@@ -1769,7 +1815,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                         >
                           <div className="flex items-center justify-between mb-1.5">
                             <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400 bg-emerald-400/10 px-2 py-0.5 rounded">
-                              100% Quitado
+                              {specialFeeAmount > 0 ? 'Serviço + Taxa' : '100% Quitado'}
                             </span>
                             <div className={`w-4 h-4 rounded-full border flex items-center justify-center ${
                               paymentOption === 'pix-total' ? 'border-[#F59E0B] bg-[#F59E0B]' : 'border-white/30'
@@ -1778,13 +1824,15 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                             </div>
                           </div>
                           <strong className="text-xs text-[#F3F4F6] block">
-                            {specialFeeAmount > 0 ? 'Total (Serviço + Taxa) via Pix' : 'Valor Total via Pix'}
+                            {specialFeeAmount > 0 ? 'Serviço + Taxa de Agendamento (Pix Total)' : 'Valor Total via Pix'}
                           </strong>
                           <span className="text-sm font-black text-[#FBBF24] font-mono block mt-0.5">
                             {formatCurrencyBRL(totalBookingAmount)}
                           </span>
-                          <span className="text-[10px] text-[#9CA3AF] mt-1 block">
-                            {specialFeeAmount > 0 ? 'Tudo quitado sem saldo no local' : 'Atendimento sem espera'}
+                          <span className="text-[10px] text-[#9CA3AF] mt-1 block leading-tight">
+                            {specialFeeAmount > 0
+                              ? `Serviço (${formatCurrencyBRL(effectiveServicePrice)}) + Taxa à parte (${formatCurrencyBRL(specialFeeAmount)})`
+                              : 'Atendimento sem espera'}
                           </span>
                         </div>
 
@@ -1856,14 +1904,19 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                           }
                           customDepositLabel={
                             specialFeeAmount > 0 && effectiveServicePrice > 0
-                              ? 'Taxa de Reserva (Data Especial)'
+                              ? 'Taxa p/ Marcar a Vez (À Parte do Serviço)'
                               : undefined
                           }
                           customTotalLabel={
                             specialFeeAmount > 0
                               ? effectiveServicePrice > 0
-                                ? 'Total (Serviço + Taxa)'
+                                ? 'Total (Serviço + Taxa à Parte)'
                                 : specialDateFeeInfo.label
+                              : undefined
+                          }
+                          depositNotice={
+                            specialFeeAmount > 0
+                              ? 'Atenção: esta taxa é cobrada à parte apenas para marcar a vez — ela NÃO paga nem desconta o valor do serviço.'
                               : undefined
                           }
                           hideSinalToggle={isCoveredByActiveVip && specialFeeAmount > 0}
@@ -1911,6 +1964,24 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                 </div>
               )}
 
+              {!isSelectedSlotAvailable && (
+                <div className="p-3.5 rounded-xl bg-amber-950/60 border border-[#F59E0B]/50 text-xs text-[#FDE68A] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2">
+                    <Lock className="w-4 h-4 text-[#F59E0B] shrink-0" />
+                    <span>
+                      O horário <strong>{selectedTime}</strong> acabou de ser reservado. Escolha outro horário livre para continuar.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => goToStepFast(3)}
+                    className="px-3 py-1.5 rounded-lg bg-[#F59E0B] text-[#0C0D0E] font-black text-[11px] uppercase shrink-0"
+                  >
+                    Escolher Horário
+                  </button>
+                </div>
+              )}
+
               {/* Primary Action Button */}
               <div className="pt-2 flex flex-col sm:flex-row items-center justify-between gap-3">
                 <button
@@ -1924,11 +1995,17 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                 <button
                   type="button"
                   onClick={handleConfirm}
-                  disabled={isSubmitting || !currentUser || !!isClientBlocked || (isPaymentRequiredForBooking && !isPixPaid)}
+                  disabled={
+                    isSubmitting ||
+                    !currentUser ||
+                    !!isClientBlocked ||
+                    !isSelectedSlotAvailable ||
+                    (isPaymentRequiredForBooking && !isPixPaid)
+                  }
                   className={`w-full sm:w-auto h-[52px] px-8 rounded-md font-bold text-sm tracking-wide uppercase transition-all flex items-center justify-center gap-2 ${
                     isClientBlocked
                       ? 'bg-red-950/50 text-red-400 border border-red-500/40 cursor-not-allowed opacity-80'
-                      : !currentUser || (isPaymentRequiredForBooking && !isPixPaid)
+                      : !currentUser || !isSelectedSlotAvailable || (isPaymentRequiredForBooking && !isPixPaid)
                       ? 'bg-[#1D2125] text-[#FBBF24] border border-[#F59E0B]/40 cursor-not-allowed opacity-90'
                       : 'bg-[#F59E0B] hover:bg-[#D97706] text-[#0C0D0E] shadow-[0_8px_24px_rgba(245,158,11,0.25)] active:scale-[0.98]'
                   }`}
@@ -1942,6 +2019,11 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                     <>
                       <Lock className="w-4 h-4 text-[#F59E0B]" />
                       <span>Cadastre-se Acima para Confirmar</span>
+                    </>
+                  ) : !isSelectedSlotAvailable ? (
+                    <>
+                      <Lock className="w-4 h-4 text-[#F59E0B]" />
+                      <span>Horário Já Reservado</span>
                     </>
                   ) : isPaymentRequiredForBooking && !isPixPaid ? (
                     <>
