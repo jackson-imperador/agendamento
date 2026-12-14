@@ -12,17 +12,20 @@ import {
   Ban,
   ChevronRight
 } from 'lucide-react';
-import { Appointment, Barber, BlockedSlot } from '../types';
+import { Appointment, Barber, BlockedSlot, ClientUser } from '../types';
 import {
   formatCurrencyBRL,
   generateDatesList,
   computeSlotAvailability,
+  computeAnyBarberSlotAvailability,
   countClientsAhead,
   DEFAULT_BASE_TIME_SLOTS
 } from '../utils/formatters';
+import { phonesMatch } from '../utils/vipValidation';
 
 interface AppointmentsScreenProps {
   appointments: Appointment[];
+  currentUser?: ClientUser | null;
   onCancelAppointment: (id: string) => void;
   onRebookAppointment: (appointment: Appointment) => void;
   onNewBookingClick: () => void;
@@ -34,6 +37,7 @@ interface AppointmentsScreenProps {
 
 export const AppointmentsScreen: React.FC<AppointmentsScreenProps> = ({
   appointments,
+  currentUser,
   onCancelAppointment,
   onRebookAppointment,
   onNewBookingClick,
@@ -47,16 +51,37 @@ export const AppointmentsScreen: React.FC<AppointmentsScreenProps> = ({
   const datesList = useMemo(() => generateDatesList(), []);
   const [selectedDate, setSelectedDate] = useState<string>(datesList[0]?.dateStr || '');
   const [selectedBarberId, setSelectedBarberId] = useState<string>(barbers[0]?.id || 'all');
+  const hasManuallySelectedDateRef = React.useRef<boolean>(false);
+  const barberIds = useMemo(() => barbers.map((b) => b.id), [barbers]);
 
-  const upcomingAppointments = appointments.filter(
+  const personalAppointments = useMemo(() => {
+    if (!currentUser) return [];
+    const cleanName = currentUser.name.trim().toLowerCase();
+    return appointments.filter((a) => {
+      const phoneOk = Boolean(currentUser.phone && a.clientPhone && phonesMatch(a.clientPhone, currentUser.phone));
+      const nameOk = Boolean(cleanName && a.clientName.trim().toLowerCase() === cleanName);
+      return phoneOk || nameOk;
+    });
+  }, [appointments, currentUser]);
+
+  const upcomingAppointments = personalAppointments.filter(
     (a) => a.status === 'confirmed' || a.status === 'in_progress'
   );
-  const pastAppointments = appointments.filter(
+  const pastAppointments = personalAppointments.filter(
     (a) => a.status !== 'confirmed' && a.status !== 'in_progress'
   );
 
   // Live slot availability for the selected date & barber
   const computedSlots = useMemo(() => {
+    if (selectedBarberId === 'all') {
+      return computeAnyBarberSlotAvailability(
+        baseTimeSlots,
+        selectedDate,
+        barberIds,
+        appointments,
+        blockedSlots
+      );
+    }
     return computeSlotAvailability(
       baseTimeSlots,
       selectedDate,
@@ -64,7 +89,50 @@ export const AppointmentsScreen: React.FC<AppointmentsScreenProps> = ({
       appointments,
       blockedSlots
     );
-  }, [baseTimeSlots, selectedDate, selectedBarberId, appointments, blockedSlots]);
+  }, [baseTimeSlots, selectedDate, selectedBarberId, barberIds, appointments, blockedSlots]);
+
+  const dateStatusMap = useMemo(() => {
+    const map: Record<string, { availableCount: number; level: 'free' | 'partial' | 'full' | 'closed' }> = {};
+    const totalSlots = Math.max(1, baseTimeSlots.length);
+
+    datesList.forEach((d) => {
+      const slotsForDay =
+        selectedBarberId === 'all'
+          ? computeAnyBarberSlotAvailability(baseTimeSlots, d.dateStr, barberIds, appointments, blockedSlots)
+          : computeSlotAvailability(baseTimeSlots, d.dateStr, selectedBarberId, appointments, blockedSlots);
+
+      let availableCount = 0;
+      let bookedCount = 0;
+      let blockedCount = 0;
+
+      for (const s of slotsForDay) {
+        if (s.status === 'available') availableCount++;
+        else if (s.status === 'booked' || s.status === 'in_progress') bookedCount++;
+        else if (s.status === 'blocked') blockedCount++;
+      }
+
+      let level: 'free' | 'partial' | 'full' | 'closed' = 'free';
+      if (availableCount === 0) {
+        level = blockedCount >= totalSlots || bookedCount === 0 ? 'closed' : 'full';
+      } else if (bookedCount > 0 || blockedCount > 0) {
+        level = 'partial';
+      }
+
+      map[d.dateStr] = { availableCount, level };
+    });
+
+    return map;
+  }, [datesList, baseTimeSlots, selectedBarberId, barberIds, appointments, blockedSlots]);
+
+  React.useEffect(() => {
+    if (hasManuallySelectedDateRef.current) return;
+    const currentStatus = dateStatusMap[selectedDate];
+    if (currentStatus && currentStatus.availableCount > 0) return;
+    const firstOpen = datesList.find((d) => (dateStatusMap[d.dateStr]?.availableCount ?? 0) > 0);
+    if (firstOpen && firstOpen.dateStr !== selectedDate) {
+      setSelectedDate(firstOpen.dateStr);
+    }
+  }, [datesList, dateStatusMap, selectedDate]);
 
   const slotSummary = useMemo(() => {
     const available = computedSlots.filter((s) => s.status === 'available').length;
@@ -206,14 +274,20 @@ export const AppointmentsScreen: React.FC<AppointmentsScreenProps> = ({
             <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
               {datesList.map((d) => {
                 const isSelected = selectedDate === d.dateStr;
+                const dStatus = dateStatusMap[d.dateStr];
                 return (
                   <button
                     key={d.dateStr}
                     type="button"
-                    onClick={() => setSelectedDate(d.dateStr)}
+                    onClick={() => {
+                      hasManuallySelectedDateRef.current = true;
+                      setSelectedDate(d.dateStr);
+                    }}
                     className={`min-w-[82px] py-2 px-3 rounded-xl flex flex-col items-center justify-center transition-all border shrink-0 ${
                       isSelected
                         ? 'bg-[#1D2125] border-[#F59E0B] text-[#F3F4F6] shadow-[0_4px_16px_rgba(245,158,11,0.2)]'
+                        : dStatus?.level === 'closed'
+                        ? 'bg-[#121214] hover:bg-[#17171a] border-white/[0.04] text-[#6B7280] opacity-75'
                         : 'bg-[#151719] hover:bg-[#1a1d20] border-white/[0.07] text-[#9CA3AF]'
                     }`}
                   >
@@ -224,6 +298,25 @@ export const AppointmentsScreen: React.FC<AppointmentsScreenProps> = ({
                     {d.isToday && (
                       <span className="text-[9px] text-[#FBBF24] font-semibold">Hoje</span>
                     )}
+                    <span
+                      className={`mt-1 text-[8px] font-bold uppercase px-1.5 py-0.5 rounded-full ${
+                        dStatus?.level === 'closed'
+                          ? 'bg-[#201515] text-[#ffb4ab]'
+                          : dStatus?.level === 'full'
+                          ? 'bg-red-500/20 text-red-300'
+                          : dStatus?.level === 'partial'
+                          ? 'bg-amber-500/20 text-amber-300'
+                          : 'bg-emerald-500/15 text-emerald-300'
+                      }`}
+                    >
+                      {dStatus?.level === 'closed'
+                        ? 'Fechado'
+                        : dStatus?.level === 'full'
+                        ? 'Lotado'
+                        : dStatus?.level === 'partial'
+                        ? 'Parcial'
+                        : 'Livre'}
+                    </span>
                   </button>
                 );
               })}

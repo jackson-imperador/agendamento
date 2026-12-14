@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { Scissors, Sparkles, Check, ChevronRight, Clock, Star, Calendar, ShieldCheck, UserCheck, Lock, AlertCircle, Ban, AlertTriangle, ShieldAlert, Users, UserPlus, Phone, ArrowRight, Eye, EyeOff, Copy } from 'lucide-react';
 import { Barber, Service, Appointment, BlockedSlot, SlotAvailability, ClientUser, BlockedClient, VipSubscriber, VipClubConfig } from '../types';
 import { SERVICES_CATALOG, MASTER_BARBERS, DEFAULT_VIP_PLANS, INITIAL_CLIENT_USER } from '../data/barberData';
-import { formatCurrencyBRL, generateDatesList, computeSlotAvailability, countClientsAhead, DEFAULT_BASE_TIME_SLOTS, formatBrazilPhone } from '../utils/formatters';
+import { formatCurrencyBRL, generateDatesList, computeSlotAvailability, computeAnyBarberSlotAvailability, countClientsAhead, DEFAULT_BASE_TIME_SLOTS, formatBrazilPhone } from '../utils/formatters';
 import { validateAppointmentVipCoverage, phonesMatch } from '../utils/vipValidation';
 import { VipValidationBadge } from './VipValidationBadge';
 import { PixPaymentCard } from './PixPaymentCard';
@@ -101,17 +101,29 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
 
   const datesList = useMemo(() => generateDatesList(), []);
   const [selectedDate, setSelectedDate] = useState<string>(preselectedDate || datesList[0]?.dateStr || '');
+  const hasManuallySelectedDateRef = useRef<boolean>(Boolean(preselectedDate));
+
+  const barberIds = useMemo(() => barbers.map((b) => b.id), [barbers]);
 
   // Calculate live slot availability based on booked appointments and owner blocks
   const computedSlots: SlotAvailability[] = useMemo(() => {
+    if (!selectedBarber) {
+      return computeAnyBarberSlotAvailability(
+        baseTimeSlots,
+        selectedDate,
+        barberIds,
+        appointments,
+        blockedSlots
+      );
+    }
     return computeSlotAvailability(
       baseTimeSlots,
       selectedDate,
-      selectedBarber ? selectedBarber.id : 'any-master',
+      selectedBarber.id,
       appointments,
       blockedSlots
     );
-  }, [baseTimeSlots, selectedDate, selectedBarber, appointments, blockedSlots]);
+  }, [baseTimeSlots, selectedDate, selectedBarber, barberIds, appointments, blockedSlots]);
 
   const [selectedTime, setSelectedTime] = useState<string>(preselectedTime || '14:00');
 
@@ -154,9 +166,12 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   }, [preselectedBarberId, barbers]);
 
   useEffect(() => {
-    if (preselectedDate) setSelectedDate(preselectedDate);
+    if (preselectedDate) {
+      hasManuallySelectedDateRef.current = true;
+      setSelectedDate(preselectedDate);
+    }
     if (preselectedTime) setSelectedTime(preselectedTime);
-  }, [preselectedDate, preselectedTime]);
+  }, [preselectedDate, preselectedTime, preselectNonce]);
 
   useEffect(() => {
     if (!currentUser || preselectNonce === 0) return;
@@ -199,25 +214,58 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
     );
   }, [appointments, selectedDate, selectedTime, selectedBarber]);
 
-  // Date-level occupancy summary for the date carousel
+  // Date-level occupancy summary for the date carousel (includes owner blocks & bookings)
   const dateOccupancyMap = useMemo(() => {
-    const totalBarbers = Math.max(barbers.length, 1);
-    const totalDailyCapacity = Math.max(1, baseTimeSlots.length * totalBarbers);
-    const map: Record<string, { bookingsCount: number; percent: number; level: 'free' | 'partial' | 'full' }> = {};
+    const map: Record<
+      string,
+      {
+        availableCount: number;
+        bookedCount: number;
+        blockedCount: number;
+        level: 'free' | 'partial' | 'full' | 'closed';
+      }
+    > = {};
+
+    const totalSlots = Math.max(1, baseTimeSlots.length);
 
     datesList.forEach((d) => {
-      const bookingsCount = appointments.filter(
-        (a) => (a.status === 'confirmed' || a.status === 'in_progress') && a.date === d.dateStr
-      ).length;
-      const percent = Math.min(100, Math.round((bookingsCount / totalDailyCapacity) * 100));
-      let level: 'free' | 'partial' | 'full' = 'free';
-      if (percent >= 85) level = 'full';
-      else if (bookingsCount > 0) level = 'partial';
-      map[d.dateStr] = { bookingsCount, percent, level };
+      const slotsForDay = selectedBarber
+        ? computeSlotAvailability(baseTimeSlots, d.dateStr, selectedBarber.id, appointments, blockedSlots)
+        : computeAnyBarberSlotAvailability(baseTimeSlots, d.dateStr, barberIds, appointments, blockedSlots);
+
+      let availableCount = 0;
+      let bookedCount = 0;
+      let blockedCount = 0;
+
+      for (const s of slotsForDay) {
+        if (s.status === 'available') availableCount++;
+        else if (s.status === 'booked' || s.status === 'in_progress') bookedCount++;
+        else if (s.status === 'blocked') blockedCount++;
+      }
+
+      let level: 'free' | 'partial' | 'full' | 'closed' = 'free';
+      if (availableCount === 0) {
+        level = blockedCount >= totalSlots || bookedCount === 0 ? 'closed' : 'full';
+      } else if (bookedCount > 0 || blockedCount > 0) {
+        level = 'partial';
+      }
+
+      map[d.dateStr] = { availableCount, bookedCount, blockedCount, level };
     });
 
     return map;
-  }, [datesList, appointments, barbers.length, baseTimeSlots.length]);
+  }, [datesList, baseTimeSlots, selectedBarber, barberIds, appointments, blockedSlots]);
+
+  // If no explicit date was chosen yet and the current date has zero open slots, jump to the first open date
+  useEffect(() => {
+    if (preselectedDate || hasManuallySelectedDateRef.current) return;
+    const currentOcc = dateOccupancyMap[selectedDate];
+    if (currentOcc && currentOcc.availableCount > 0) return;
+    const firstOpen = datesList.find((d) => (dateOccupancyMap[d.dateStr]?.availableCount ?? 0) > 0);
+    if (firstOpen && firstOpen.dateStr !== selectedDate) {
+      setSelectedDate(firstOpen.dateStr);
+    }
+  }, [preselectedDate, datesList, dateOccupancyMap, selectedDate]);
 
   // Client Details Form (auto-filled if user is logged in as an affiliated member)
   const [clientName, setClientName] = useState(currentUser?.name || '');
@@ -968,11 +1016,14 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                         key={d.dateStr}
                         type="button"
                         onClick={() => {
+                          hasManuallySelectedDateRef.current = true;
                           setSelectedDate(d.dateStr);
                         }}
                         className={`min-w-[86px] py-2.5 px-3 rounded-md flex flex-col items-center justify-center transition-all border shrink-0 ${
                           isSelected
                             ? 'bg-[#1D2125] border-[#F59E0B] text-[#F3F4F6] shadow-[0_4px_16px_rgba(245,158,11,0.2)]'
+                            : dateOcc?.level === 'closed'
+                            ? 'bg-[#121214] hover:bg-[#17171a] border-white/[0.04] text-[#6B7280] opacity-75'
                             : dateSpecialFee.active
                             ? 'bg-[#1a150c] hover:bg-[#221b10] border-[#F59E0B]/40 text-[#FDE68A]'
                             : 'bg-[#121314] hover:bg-[#181a1c] border-white/[0.07] text-[#9CA3AF]'
@@ -997,14 +1048,18 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                         {/* Mini date occupancy pill */}
                         <span
                           className={`mt-1 text-[8px] font-bold uppercase px-1.5 py-0.5 rounded-full ${
-                            dateOcc?.level === 'full'
+                            dateOcc?.level === 'closed'
+                              ? 'bg-[#201515] text-[#ffb4ab]'
+                              : dateOcc?.level === 'full'
                               ? 'bg-red-500/20 text-red-300'
                               : dateOcc?.level === 'partial'
                               ? 'bg-amber-500/20 text-amber-300'
                               : 'bg-emerald-500/15 text-emerald-300'
                           }`}
                         >
-                          {dateOcc?.level === 'full'
+                          {dateOcc?.level === 'closed'
+                            ? 'Fechado'
+                            : dateOcc?.level === 'full'
                             ? 'Lotado'
                             : dateOcc?.level === 'partial'
                             ? 'Parcial'

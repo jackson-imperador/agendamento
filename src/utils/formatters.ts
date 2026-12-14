@@ -157,6 +157,40 @@ export function computeSlotAvailability(
   });
 }
 
+export function computeAnyBarberSlotAvailability(
+  baseSlots: string[],
+  date: string,
+  barberIds: string[],
+  appointments: Appointment[],
+  blockedSlots: BlockedSlot[]
+): SlotAvailability[] {
+  const validBarberIds = barberIds.filter(Boolean);
+  if (validBarberIds.length === 0) {
+    return computeSlotAvailability(baseSlots, date, 'any-master', appointments, blockedSlots);
+  }
+  if (validBarberIds.length === 1) {
+    return computeSlotAvailability(baseSlots, date, validBarberIds[0], appointments, blockedSlots);
+  }
+
+  const perBarberSlots = validBarberIds.map((id) =>
+    computeSlotAvailability(baseSlots, date, id, appointments, blockedSlots)
+  );
+
+  return baseSlots.map((time, idx) => {
+    const slotsAtTime = perBarberSlots.map((arr) => arr[idx]);
+    const availableSlot = slotsAtTime.find((s) => s.status === 'available');
+    if (availableSlot) return availableSlot;
+
+    const inProgressSlot = slotsAtTime.find((s) => s.status === 'in_progress');
+    if (inProgressSlot) return inProgressSlot;
+
+    const bookedSlot = slotsAtTime.find((s) => s.status === 'booked');
+    if (bookedSlot) return bookedSlot;
+
+    return slotsAtTime[0] || { time, status: 'blocked', blockReason: 'Não Trabalhando / Pausa' };
+  });
+}
+
 export function countClientsAhead(
   appointments: Appointment[],
   date: string,

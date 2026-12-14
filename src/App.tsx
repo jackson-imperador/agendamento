@@ -1972,6 +1972,7 @@ export default function App() {
                     {currentTab === 'appointments' && (
                       <AppointmentsScreen
                         appointments={appointments}
+                        currentUser={currentUser}
                         onCancelAppointment={handleCancelAppointment}
                         onRebookAppointment={handleRebookAppointment}
                         onNewBookingClick={() => setCurrentTab('booking')}
@@ -2295,6 +2296,7 @@ export default function App() {
                     {currentTab === 'appointments' && (
                       <AppointmentsScreen
                         appointments={appointments}
+                        currentUser={currentUser}
                         onCancelAppointment={handleCancelAppointment}
                         onRebookAppointment={handleRebookAppointment}
                         onNewBookingClick={handleStartBooking}
