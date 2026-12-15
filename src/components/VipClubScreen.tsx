@@ -189,7 +189,8 @@ export const VipClubScreen: React.FC<VipClubScreenProps> = ({
 
   const handleConfirmPixSubscription = () => {
     if (!selectedPlan) return;
-    if (!currentUser || !currentUser.name.trim() || !currentUser.phone.trim()) {
+    const contactValue = currentUser?.phone.trim() || currentUser?.email?.trim() || '';
+    if (!currentUser || !currentUser.name.trim() || !contactValue) {
       setNoticeMessage('Cadastro de cliente obrigatório para ativar uma assinatura VIP.');
       setSelectedPlan(null);
       if (onOpenAuthModal) {
@@ -201,7 +202,7 @@ export const VipClubScreen: React.FC<VipClubScreenProps> = ({
     if (onActivateSubscription) {
       const ok = onActivateSubscription({
         clientName: currentUser.name.trim(),
-        clientPhone: currentUser.phone.trim(),
+        clientPhone: contactValue,
         planId: selectedPlan.id,
         status: 'active',
         notes: selectedPlan.headline
@@ -238,7 +239,7 @@ export const VipClubScreen: React.FC<VipClubScreenProps> = ({
       `💰 *Mensalidade*: ${formatCurrencyBRL(plan.monthlyPrice)}/mês\n\n` +
       `👤 *Cliente Cadastrado*: ${currentUser.name}\n` +
       `🆔 *Código*: #${currentUser.memberCode}\n` +
-      `📱 *WhatsApp*: ${currentUser.phone}\n\n` +
+      `📱 *Contato*: ${currentUser.phone || currentUser.email || 'Via Cadastro'}\n\n` +
       `Gostaria de confirmar minha assinatura mensal e ativar meus agendamentos VIP!`;
     return `https://wa.me/${fullPhone}?text=${encodeURIComponent(message)}`;
   };
@@ -347,7 +348,7 @@ export const VipClubScreen: React.FC<VipClubScreenProps> = ({
           <div className="flex items-center gap-2.5 text-[#d1fae5]">
             <ShieldCheck className="w-4 h-4 text-[#25D366] shrink-0" />
             <span>
-              Cliente cadastrado: <strong className="text-white">{currentUser.name}</strong> ({currentUser.phone})
+              Cliente cadastrado: <strong className="text-white">{currentUser.name}</strong> ({currentUser.phone || currentUser.email})
               {currentActiveVip ? (
                 <> · Plano ativo: <strong className="text-[#FBBF24] uppercase">{currentActiveVip.planId}</strong></>
               ) : (
@@ -980,8 +981,12 @@ export const VipClubScreen: React.FC<VipClubScreenProps> = ({
                       <strong className="text-[#F3F4F6] text-xs">{currentUser.name}</strong>
                     </div>
                     <div className="bg-[#0C0D0E] border border-white/10 rounded-lg px-3 py-2">
-                      <span className="text-[10px] uppercase text-[#9CA3AF] block">WhatsApp Vinculado</span>
-                      <strong className="text-[#F3F4F6] text-xs font-mono">{currentUser.phone}</strong>
+                      <span className="text-[10px] uppercase text-[#9CA3AF] block">
+                        {currentUser.phone ? 'WhatsApp Vinculado' : 'E-mail Vinculado'}
+                      </span>
+                      <strong className="text-[#F3F4F6] text-xs font-mono">
+                        {currentUser.phone || currentUser.email}
+                      </strong>
                     </div>
                   </div>
                 </div>

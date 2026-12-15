@@ -289,8 +289,16 @@ export const ClientProfileScreen: React.FC<ClientProfileScreenProps> = ({
                 </span>
               </div>
               <p className="text-xs text-[#9CA3AF] font-mono">
-                WhatsApp: <strong className="text-[#E3E2E3]">{currentUser.phone}</strong>
-                {currentUser.email ? ` · ${currentUser.email}` : ''}
+                {currentUser.phone ? (
+                  <>
+                    WhatsApp: <strong className="text-[#E3E2E3]">{currentUser.phone}</strong>
+                    {currentUser.email ? ` · ${currentUser.email}` : ''}
+                  </>
+                ) : (
+                  <>
+                    E-mail: <strong className="text-[#E3E2E3]">{currentUser.email || 'Não informado'}</strong>
+                  </>
+                )}
               </p>
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 {!currentUser.password ? (

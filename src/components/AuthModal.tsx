@@ -1,11 +1,11 @@
 import React, { useState } from 'react';
-import { Crown, Scissors, ShieldCheck, X, Check, ArrowRight, Lock, Phone, Mail, User, Sparkles, Eye, EyeOff, Smartphone } from 'lucide-react';
+import { Crown, Scissors, ShieldCheck, X, Check, ArrowRight, Lock, Phone, Mail, User, Eye, EyeOff, Smartphone } from 'lucide-react';
 import { Barber, ClientUser, AuthModalMode } from '../types';
 import { MASTER_BARBERS } from '../data/barberData';
 import { phonesMatch } from '../utils/vipValidation';
 import { formatBrazilPhone } from '../utils/formatters';
 import { signInWithEmail, signInWithGoogle, signOutFirebase } from '../firebase';
-import { findClientCloudProfile, isBootstrappedAdminEmail, upsertClientProfileInCloud } from '../services/firestoreSync';
+import { isBootstrappedAdminEmail } from '../services/firestoreSync';
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -41,11 +41,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [errorAction, setErrorAction] = useState<'complete-register' | 'reset-password' | null>(null);
   const [googleBusy, setGoogleBusy] = useState<boolean>(false);
-  const [pendingGoogleUser, setPendingGoogleUser] = useState<{
-    uid: string;
-    name: string;
-    email: string;
-  } | null>(null);
 
   // Client Form State
   const [clientName, setClientName] = useState('');
@@ -53,7 +48,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [clientEmail, setClientEmail] = useState('');
   const [clientPassword, setClientPassword] = useState('');
   const [showClientPassword, setShowClientPassword] = useState(false);
-  const [showOptionalFields, setShowOptionalFields] = useState(false);
 
   // Barber Form State
   const [selectedBarberId, setSelectedBarberId] = useState<string>(barbers[0]?.id || '');
@@ -90,52 +84,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       return 'Login com Google cancelado. Tente novamente quando quiser.';
     }
     return 'Não foi possível conectar com o Google agora. Tente novamente no navegador principal.';
-  };
-
-  const handleGoogleClientAuth = async () => {
-    setErrorMsg(null);
-    setErrorAction(null);
-    setGoogleBusy(true);
-    try {
-      const cred = await signInWithGoogle();
-      const fbUser = cred.user;
-      const fbEmail = (fbUser.email || '').trim().toLowerCase();
-
-      // Search Firestore clients/{uid}, ownerUid query, and past appointments before prompting
-      const cloudProfile = await findClientCloudProfile(fbUser.uid, fbEmail, fbUser.displayName);
-      if (cloudProfile) {
-        await upsertClientProfileInCloud(cloudProfile, barbers);
-        onClientLogin(cloudProfile);
-        onClose();
-        return;
-      }
-
-      // Check already loaded registeredClients by email
-      const localMatch = registeredClients.find(
-        (c) => c.email && fbEmail && c.email.trim().toLowerCase() === fbEmail && c.phone.replace(/\D/g, '').length >= 8
-      );
-      if (localMatch) {
-        const syncedLocal: ClientUser = { ...localMatch, id: fbUser.uid, email: fbEmail };
-        await upsertClientProfileInCloud(syncedLocal, barbers);
-        onClientLogin(syncedLocal);
-        onClose();
-        return;
-      }
-
-      // Ask only once for WhatsApp to complete cloud profile
-      setPendingGoogleUser({
-        uid: fbUser.uid,
-        name: fbUser.displayName || '',
-        email: fbEmail,
-      });
-      setClientName(fbUser.displayName || '');
-      setClientEmail(fbEmail);
-      setIsRegisterMode(true);
-    } catch (err) {
-      setErrorMsg(formatGoogleAuthError(err));
-    } finally {
-      setGoogleBusy(false);
-    }
   };
 
   const handleGoogleBarberAuth = async () => {
@@ -182,51 +130,34 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
   };
 
-  const handleClientSubmit = async (e: React.FormEvent) => {
+  const handleClientSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
     setErrorAction(null);
-
-    if (pendingGoogleUser) {
-      const cleanName = (clientName || pendingGoogleUser.name).trim();
-      const cleanPhoneDigits = clientPhone.replace(/\D/g, '');
-      if (cleanName.length < 2 || cleanPhoneDigits.length < 8) {
-        setErrorMsg('Informe seu nome e WhatsApp com DDD para concluir seu acesso na nuvem.');
-        return;
-      }
-      setGoogleBusy(true);
-      try {
-        const newGoogleClient: ClientUser = {
-          id: pendingGoogleUser.uid,
-          name: cleanName,
-          email: pendingGoogleUser.email,
-          phone: formatBrazilPhone(clientPhone) || clientPhone.trim(),
-          memberCode: `IMP-${Math.floor(1000 + Math.random() * 9000)}`,
-          tier: 'Cliente Cadastrado',
-          points: 0,
-          joinedDate: new Intl.DateTimeFormat('pt-BR', { month: 'long', year: 'numeric' }).format(new Date()),
-        };
-        const cloudRes = await upsertClientProfileInCloud(newGoogleClient, barbers);
-        if (!cloudRes.ok) {
-          setErrorMsg('Não foi possível salvar seu cadastro na nuvem agora. Verifique sua conexão e tente novamente.');
-          return;
-        }
-        setPendingGoogleUser(null);
-        onClientLogin(newGoogleClient);
-        onClose();
-      } finally {
-        setGoogleBusy(false);
-      }
-      return;
-    }
 
     if (isRegisterMode) {
       const cleanName = clientName.trim();
       const rawPhone = clientPhone.trim();
       const cleanPhoneDigits = rawPhone.replace(/\D/g, '');
+      const cleanEmail = clientEmail.trim().toLowerCase();
       const cleanPass = clientPassword.trim();
-      if (cleanName.length < 2 || rawPhone.includes('@') || cleanPhoneDigits.length < 8) {
-        setErrorMsg('Por favor, informe seu nome completo e um WhatsApp válido com DDD (somente números).');
+      const hasValidPhone = cleanPhoneDigits.length >= 8 && !rawPhone.includes('@');
+      const hasValidEmail = cleanEmail.includes('@') && cleanEmail.includes('.');
+
+      if (cleanName.length < 2) {
+        setErrorMsg('Por favor, informe seu nome completo.');
+        return;
+      }
+      if (!hasValidPhone && !hasValidEmail) {
+        setErrorMsg('Informe pelo menos um Celular/WhatsApp com DDD ou um E-mail válido para cadastrar.');
+        return;
+      }
+      if (cleanPhoneDigits.length > 0 && cleanPhoneDigits.length < 8) {
+        setErrorMsg('Digite o número completo do celular/WhatsApp com DDD (ex: 21 99999-9999).');
+        return;
+      }
+      if (cleanEmail.length > 0 && !hasValidEmail) {
+        setErrorMsg('Digite um e-mail válido (ex: nome@gmail.com).');
         return;
       }
       if (cleanPass.length < 4) {
@@ -234,13 +165,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         return;
       }
 
-      const existingByPhone = registeredClients.find((c) => phonesMatch(c.phone, rawPhone));
-      if (existingByPhone) {
+      const existingMatch = registeredClients.find(
+        (c) =>
+          (hasValidPhone && phonesMatch(c.phone, rawPhone)) ||
+          (hasValidEmail && c.email && c.email.trim().toLowerCase() === cleanEmail)
+      );
+      if (existingMatch) {
         const updatedExisting: ClientUser = {
-          ...existingByPhone,
+          ...existingMatch,
           name: cleanName,
-          phone: formatBrazilPhone(rawPhone) || rawPhone,
-          email: clientEmail.trim() || existingByPhone.email,
+          phone: hasValidPhone ? formatBrazilPhone(rawPhone) || rawPhone : existingMatch.phone,
+          email: hasValidEmail ? cleanEmail : existingMatch.email,
           password: cleanPass
         };
         onClientLogin(updatedExisting);
@@ -252,8 +187,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       const newUser: ClientUser = {
         id: `usr-${Date.now()}`,
         name: cleanName,
-        email: clientEmail.trim(),
-        phone: formatBrazilPhone(rawPhone) || rawPhone,
+        email: hasValidEmail ? cleanEmail : '',
+        phone: hasValidPhone ? formatBrazilPhone(rawPhone) || rawPhone : '',
         password: cleanPass,
         memberCode: `IMP-${Math.floor(1000 + Math.random() * 9000)}`,
         tier: 'Cliente Cadastrado',
@@ -271,12 +206,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       const cleanPass = clientPassword.trim();
 
       if (!cleanPhone && !cleanEmail) {
-        setErrorMsg('Digite seu WhatsApp com DDD ou E-mail cadastrado para entrar.');
+        setErrorMsg('Digite seu Celular/WhatsApp com DDD ou E-mail cadastrado para entrar.');
         return;
       }
 
       if (cleanPhone && cleanPhone.replace(/\D/g, '').length < 8) {
-        setErrorMsg('Digite o número completo do WhatsApp com DDD (ex: 21 99999-9999).');
+        setErrorMsg('Digite o número completo do Celular/WhatsApp com DDD (ex: 21 99999-9999) ou seu E-mail.');
         return;
       }
 
@@ -288,7 +223,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
       if (!matched) {
         setErrorMsg(
-          'Se você já se cadastrou pelo Google em outro celular, toque em "Continuar com Google" acima que seu nome e WhatsApp entram automaticamente. Senão, conclua o cadastro rápido abaixo.'
+          'Cadastro não encontrado neste aparelho. Confira seu celular/e-mail ou clique em "Criar Cadastro" abaixo.'
         );
         setErrorAction('complete-register');
         return;
@@ -300,7 +235,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           return;
         }
         if (cleanPass !== matched.password) {
-          setErrorMsg('Senha incorreta para este WhatsApp neste navegador.');
+          setErrorMsg('Senha incorreta para este celular/e-mail.');
           setErrorAction('reset-password');
           return;
         }
@@ -545,162 +480,84 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           </div>
         )}
 
-        {/* TAB 1: CLIENT LOGIN & REGISTRATION */}
+        {/* TAB 1: CLIENT LOGIN & REGISTRATION (CELULAR OU E-MAIL) */}
         {activeTab === 'client' && (
           <form
-            key={pendingGoogleUser ? 'client-google-complete' : isRegisterMode ? 'client-register-form' : 'client-login-form'}
+            key={isRegisterMode ? 'client-register-form' : 'client-login-form'}
             onSubmit={handleClientSubmit}
             className="space-y-3 text-xs"
           >
-            {pendingGoogleUser ? (
-              <div className="space-y-3 p-3.5 rounded-xl bg-[#111913] border border-[#25D366]/35">
-                <div className="flex items-center gap-2 text-[#86efac] font-bold">
-                  <Sparkles className="w-4 h-4 text-[#25D366]" />
-                  <span>Google conectado ({pendingGoogleUser.email})</span>
-                </div>
-                <p className="text-[11px] text-[#A7F3D0]/80">
-                  Informe seu WhatsApp abaixo para concluir seu cadastro na nuvem e sincronizar seus horários em todos os celulares.
-                </p>
+            <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#0C0D0E] border border-white/10">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsRegisterMode(false);
+                  setErrorMsg(null);
+                  setErrorAction(null);
+                }}
+                className={`py-1.5 px-2 rounded-md text-[11px] font-bold transition-all ${
+                  !isRegisterMode
+                    ? 'bg-[#1D2125] text-[#F59E0B] border border-[#F59E0B]/40'
+                    : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
+                }`}
+              >
+                Já Tenho Conta
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsRegisterMode(true);
+                  setErrorMsg(null);
+                  setErrorAction(null);
+                }}
+                className={`py-1.5 px-2 rounded-md text-[11px] font-bold transition-all ${
+                  isRegisterMode
+                    ? 'bg-[#1D2125] text-[#F59E0B] border border-[#F59E0B]/40'
+                    : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
+                }`}
+              >
+                Criar Cadastro
+              </button>
+            </div>
+
+            {isRegisterMode ? (
+              <>
                 <div>
-                  <label className="text-[10px] font-bold uppercase text-[#9CA3AF] block mb-1">
+                  <label htmlFor="client-register-name" className="text-[10px] font-bold uppercase text-[#9CA3AF] block mb-1">
                     Seu Nome Completo *
                   </label>
-                  <input
-                    id="client-google-name"
-                    name="name"
-                    type="text"
-                    required
-                    autoComplete="section-client name"
-                    value={clientName}
-                    onChange={(e) => setClientName(e.target.value)}
-                    className="w-full h-10 px-3 bg-[#0C0D0E] border border-white/10 rounded-lg text-[#F3F4F6] text-xs focus:border-[#F59E0B] focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="text-[10px] font-bold uppercase text-[#9CA3AF] block mb-1">
-                    WhatsApp com DDD *
-                  </label>
-                  <input
-                    id="client-google-whatsapp"
-                    name="tel"
-                    type="tel"
-                    inputMode="tel"
-                    required
-                    autoFocus
-                    autoComplete="section-client tel"
-                    placeholder="(21) 99999-9999"
-                    value={clientPhone}
-                    onChange={(e) => setClientPhone(formatBrazilPhone(e.target.value))}
-                    className="w-full h-11 px-3 bg-[#0C0D0E] border border-[#F59E0B]/40 rounded-lg text-[#F3F4F6] text-base sm:text-xs font-mono focus:border-[#F59E0B] focus:outline-none"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={googleBusy}
-                  className="w-full h-11 rounded-lg bg-[#25D366] hover:bg-[#20ba59] text-[#0C0D0E] font-black text-xs uppercase tracking-wider transition-all shadow-md flex items-center justify-center gap-2 disabled:opacity-60"
-                >
-                  <span>{googleBusy ? 'Salvando na Nuvem...' : 'Concluir e Sincronizar'}</span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-              </div>
-            ) : (
-              <>
-                <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#0C0D0E] border border-white/10">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsRegisterMode(false);
-                      setErrorMsg(null);
-                      setErrorAction(null);
-                    }}
-                    className={`py-1.5 px-2 rounded-md text-[11px] font-bold transition-all ${
-                      !isRegisterMode
-                        ? 'bg-[#1D2125] text-[#F59E0B] border border-[#F59E0B]/40'
-                        : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
-                    }`}
-                  >
-                    Já Tenho Conta
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsRegisterMode(true);
-                      setErrorMsg(null);
-                      setErrorAction(null);
-                    }}
-                    className={`py-1.5 px-2 rounded-md text-[11px] font-bold transition-all ${
-                      isRegisterMode
-                        ? 'bg-[#1D2125] text-[#F59E0B] border border-[#F59E0B]/40'
-                        : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
-                    }`}
-                  >
-                    Criar Cadastro
-                  </button>
-                </div>
-
-                <button
-                  type="button"
-                  disabled={googleBusy}
-                  onClick={handleGoogleClientAuth}
-                  className="w-full h-11 rounded-xl bg-white hover:bg-gray-100 text-[#0C0D0E] font-black text-xs flex items-center justify-center gap-2.5 shadow-lg transition-all active:scale-[0.98] disabled:opacity-60"
-                >
-                  <Smartphone className="w-4 h-4 text-[#D97706]" />
-                  <span>{googleBusy ? 'Conectando Google...' : 'Continuar com Google (Sincroniza Celulares)'}</span>
-                </button>
-
-                <div className="flex items-center gap-2 text-[10px] text-[#6B7280] uppercase font-bold">
-                  <div className="h-px flex-1 bg-white/10" />
-                  <span>ou com WhatsApp e senha</span>
-                  <div className="h-px flex-1 bg-white/10" />
-                </div>
-
-                {isRegisterMode && (
-                  <div>
-                    <label htmlFor="client-register-name" className="text-[10px] font-bold uppercase text-[#9CA3AF] block mb-1">
-                      Seu Nome Completo *
-                    </label>
-                    <div className="relative">
-                      <User className="w-4 h-4 absolute left-3 top-3 sm:top-2.5 text-[#9CA3AF]" />
-                      <input
-                        id="client-register-name"
-                        name="name"
-                        type="text"
-                        required
-                        autoComplete="section-client name"
-                        placeholder="Ex: João Pedro Silva"
-                        value={clientName}
-                        onChange={(e) => setClientName(e.target.value)}
-                        className="w-full h-11 sm:h-10 pl-9 pr-3 bg-[#0C0D0E] border border-white/10 rounded-lg text-[#F3F4F6] text-base sm:text-xs focus:border-[#F59E0B] focus:outline-none"
-                      />
-                    </div>
+                  <div className="relative">
+                    <User className="w-4 h-4 absolute left-3 top-3 sm:top-2.5 text-[#9CA3AF]" />
+                    <input
+                      id="client-register-name"
+                      name="name"
+                      type="text"
+                      required
+                      autoComplete="section-client name"
+                      placeholder="Ex: João Pedro Silva"
+                      value={clientName}
+                      onChange={(e) => setClientName(e.target.value)}
+                      className="w-full h-11 sm:h-10 pl-9 pr-3 bg-[#0C0D0E] border border-white/10 rounded-lg text-[#F3F4F6] text-base sm:text-xs focus:border-[#F59E0B] focus:outline-none"
+                    />
                   </div>
-                )}
+                </div>
 
                 <div>
-                  <label
-                    htmlFor={isRegisterMode ? 'client-register-whatsapp' : 'client-login-whatsapp'}
-                    className="text-[10px] font-bold uppercase text-[#9CA3AF] block mb-1"
-                  >
-                    {isRegisterMode ? 'WhatsApp com DDD *' : 'WhatsApp com DDD (ou E-mail) *'}
+                  <label htmlFor="client-register-whatsapp" className="text-[10px] font-bold uppercase text-[#9CA3AF] block mb-1">
+                    Celular / WhatsApp com DDD
                   </label>
                   <div className="relative">
                     <Phone className="w-4 h-4 absolute left-3 top-3 sm:top-2.5 text-[#9CA3AF]" />
                     <input
-                      id={isRegisterMode ? 'client-register-whatsapp' : 'client-login-whatsapp'}
-                      name="username"
+                      id="client-register-whatsapp"
+                      name="tel"
                       type="tel"
                       inputMode="tel"
-                      required
-                      autoComplete="section-client username"
+                      autoComplete="section-client tel"
                       placeholder="(21) 99999-9999"
                       value={clientPhone}
                       onChange={(e) => {
-                        const raw = e.target.value;
-                        if (!isRegisterMode && raw.includes('@')) {
-                          setClientPhone(raw);
-                        } else {
-                          setClientPhone(formatBrazilPhone(raw));
-                        }
+                        setClientPhone(formatBrazilPhone(e.target.value));
                         if (errorMsg) {
                           setErrorMsg(null);
                           setErrorAction(null);
@@ -712,113 +569,132 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 </div>
 
                 <div>
-                  <label
-                    htmlFor={isRegisterMode ? 'client-register-password' : 'client-login-password'}
-                    className="text-[10px] font-bold uppercase text-[#9CA3AF] block mb-1"
-                  >
-                    {isRegisterMode ? 'Crie sua Senha de Login (mín. 4 dígitos) *' : 'Senha de Acesso (se já cadastrada)'}
+                  <label htmlFor="client-register-email" className="text-[10px] font-bold uppercase text-[#9CA3AF] block mb-1">
+                    E-mail <span className="text-[#6B7280] font-normal">(ou informe só o celular acima)</span>
                   </label>
                   <div className="relative">
-                    <Lock className="w-4 h-4 absolute left-3 top-3 sm:top-2.5 text-[#9CA3AF]" />
+                    <Mail className="w-4 h-4 absolute left-3 top-3 sm:top-2.5 text-[#9CA3AF]" />
                     <input
-                      id={isRegisterMode ? 'client-register-password' : 'client-login-password'}
-                      name={isRegisterMode ? 'new-password' : 'password'}
-                      type={showClientPassword ? 'text' : 'password'}
-                      required={isRegisterMode}
-                      autoComplete={isRegisterMode ? 'section-client new-password' : 'section-client current-password'}
-                      placeholder={isRegisterMode ? 'Ex: 1234 ou sua senha' : 'Digite sua senha'}
-                      value={clientPassword}
+                      id="client-register-email"
+                      name="email"
+                      type="email"
+                      inputMode="email"
+                      autoComplete="section-client email"
+                      placeholder="exemplo@gmail.com"
+                      value={clientEmail}
                       onChange={(e) => {
-                        setClientPassword(e.target.value);
+                        setClientEmail(e.target.value);
                         if (errorMsg) {
                           setErrorMsg(null);
                           setErrorAction(null);
                         }
                       }}
-                      className="w-full h-11 sm:h-10 pl-9 pr-10 bg-[#0C0D0E] border border-white/10 rounded-lg text-[#F3F4F6] text-base sm:text-xs focus:border-[#F59E0B] focus:outline-none"
+                      className="w-full h-11 sm:h-10 pl-9 pr-3 bg-[#0C0D0E] border border-white/10 rounded-lg text-[#F3F4F6] text-base sm:text-xs focus:border-[#F59E0B] focus:outline-none"
                     />
-                    <button
-                      type="button"
-                      onClick={() => setShowClientPassword((prev) => !prev)}
-                      className="absolute right-3 top-3 sm:top-2.5 text-[#9CA3AF] hover:text-[#F3F4F6]"
-                      tabIndex={-1}
-                    >
-                      {showClientPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
                   </div>
-                  {!isRegisterMode && (
-                    <p className="text-[10px] text-[#9CA3AF] mt-1">
-                      O login com WhatsApp fica salvo neste navegador. Para sincronizar em qualquer celular ou navegador, use <strong className="text-white">Continuar com Google</strong> acima.
-                    </p>
-                  )}
-                </div>
-
-                {isRegisterMode && (
-                  showOptionalFields ? (
-                    <div className="space-y-3 pt-0.5">
-                      <div>
-                        <label htmlFor="client-register-optional-email" className="text-[10px] font-bold uppercase text-[#9CA3AF] block mb-1">
-                          E-mail de contato (opcional)
-                        </label>
-                        <div className="relative">
-                          <Mail className="w-4 h-4 absolute left-3 top-3 sm:top-2.5 text-[#9CA3AF]" />
-                          <input
-                            id="client-register-optional-email"
-                            name="contact_email"
-                            type="text"
-                            inputMode="email"
-                            autoComplete="off"
-                            placeholder="exemplo@gmail.com"
-                            value={clientEmail}
-                            onChange={(e) => setClientEmail(e.target.value)}
-                            className="w-full h-11 sm:h-9 pl-9 pr-3 bg-[#0C0D0E] border border-white/10 rounded-lg text-[#F3F4F6] text-base sm:text-xs focus:border-[#F59E0B] focus:outline-none"
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setShowOptionalFields(true)}
-                      className="text-[11px] text-[#9CA3AF] hover:text-[#F3F4F6] underline block"
-                    >
-                      + Adicionar e-mail (opcional)
-                    </button>
-                  )
-                )}
-
-                {isRegisterMode && (
-                  <div className="p-2.5 rounded-lg bg-[#121314] border border-white/10 text-[#9CA3AF] text-[11px] flex items-center gap-2">
-                    <ShieldCheck className="w-4 h-4 shrink-0 text-[#F59E0B]" />
-                    <span>Cadastro gratuito para agendamentos. Planos do Clube VIP são assinaturas pagas à parte.</span>
-                  </div>
-                )}
-
-                <button
-                  type="submit"
-                  className="w-full h-11 rounded-lg bg-[#F59E0B] hover:bg-[#D97706] text-[#0C0D0E] font-black text-xs uppercase tracking-wider transition-all shadow-md mt-2 flex items-center justify-center gap-2"
-                >
-                  <span>{isRegisterMode ? 'Concluir Cadastro Rápido' : 'Entrar na Minha Conta'}</span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-
-                <div className="pt-2 text-center space-y-2 border-t border-white/[0.06]">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsRegisterMode(!isRegisterMode);
-                      setErrorMsg(null);
-                      setErrorAction(null);
-                    }}
-                    className="text-xs text-[#FBBF24] hover:underline"
-                  >
-                    {isRegisterMode
-                      ? 'Já tem cadastro? Clique para Fazer Login'
-                      : 'Ainda não é cadastrado? Clique para Criar Cadastro'}
-                  </button>
                 </div>
               </>
+            ) : (
+              <div>
+                <label htmlFor="client-login-whatsapp" className="text-[10px] font-bold uppercase text-[#9CA3AF] block mb-1">
+                  Celular / WhatsApp ou E-mail *
+                </label>
+                <div className="relative">
+                  <Phone className="w-4 h-4 absolute left-3 top-3 sm:top-2.5 text-[#9CA3AF]" />
+                  <input
+                    id="client-login-whatsapp"
+                    name="username"
+                    type="text"
+                    inputMode="text"
+                    required
+                    autoComplete="section-client username"
+                    placeholder="(21) 99999-9999 ou seu@email.com"
+                    value={clientPhone}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      if (/^[\d\s().+-]*$/.test(raw)) {
+                        setClientPhone(formatBrazilPhone(raw));
+                      } else {
+                        setClientPhone(raw);
+                      }
+                      if (errorMsg) {
+                        setErrorMsg(null);
+                        setErrorAction(null);
+                      }
+                    }}
+                    className="w-full h-11 sm:h-10 pl-9 pr-3 bg-[#0C0D0E] border border-white/10 rounded-lg text-[#F3F4F6] text-base sm:text-xs focus:border-[#F59E0B] focus:outline-none"
+                  />
+                </div>
+              </div>
             )}
+
+            <div>
+              <label
+                htmlFor={isRegisterMode ? 'client-register-password' : 'client-login-password'}
+                className="text-[10px] font-bold uppercase text-[#9CA3AF] block mb-1"
+              >
+                {isRegisterMode ? 'Crie sua Senha de Login (mín. 4 dígitos) *' : 'Senha de Acesso *'}
+              </label>
+              <div className="relative">
+                <Lock className="w-4 h-4 absolute left-3 top-3 sm:top-2.5 text-[#9CA3AF]" />
+                <input
+                  id={isRegisterMode ? 'client-register-password' : 'client-login-password'}
+                  name={isRegisterMode ? 'new-password' : 'password'}
+                  type={showClientPassword ? 'text' : 'password'}
+                  required={isRegisterMode}
+                  autoComplete={isRegisterMode ? 'section-client new-password' : 'section-client current-password'}
+                  placeholder={isRegisterMode ? 'Ex: 1234 ou sua senha' : 'Digite sua senha'}
+                  value={clientPassword}
+                  onChange={(e) => {
+                    setClientPassword(e.target.value);
+                    if (errorMsg) {
+                      setErrorMsg(null);
+                      setErrorAction(null);
+                    }
+                  }}
+                  className="w-full h-11 sm:h-10 pl-9 pr-10 bg-[#0C0D0E] border border-white/10 rounded-lg text-[#F3F4F6] text-base sm:text-xs focus:border-[#F59E0B] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowClientPassword((prev) => !prev)}
+                  className="absolute right-3 top-3 sm:top-2.5 text-[#9CA3AF] hover:text-[#F3F4F6]"
+                  tabIndex={-1}
+                >
+                  {showClientPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+
+            {isRegisterMode && (
+              <div className="p-2.5 rounded-lg bg-[#121314] border border-white/10 text-[#9CA3AF] text-[11px] flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 shrink-0 text-[#F59E0B]" />
+                <span>Cadastro gratuito via celular ou e-mail para agendamentos (Clube VIP é à parte).</span>
+              </div>
+            )}
+
+            <button
+              type="submit"
+              className="w-full h-11 rounded-lg bg-[#F59E0B] hover:bg-[#D97706] text-[#0C0D0E] font-black text-xs uppercase tracking-wider transition-all shadow-md mt-2 flex items-center justify-center gap-2"
+            >
+              <span>{isRegisterMode ? 'Concluir Cadastro' : 'Entrar na Minha Conta'}</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+
+            <div className="pt-2 text-center space-y-2 border-t border-white/[0.06]">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsRegisterMode(!isRegisterMode);
+                  setErrorMsg(null);
+                  setErrorAction(null);
+                }}
+                className="text-xs text-[#FBBF24] hover:underline"
+              >
+                {isRegisterMode
+                  ? 'Já tem cadastro? Clique para Fazer Login'
+                  : 'Ainda não é cadastrado? Clique para Criar Cadastro'}
+              </button>
+            </div>
           </form>
         )}
 

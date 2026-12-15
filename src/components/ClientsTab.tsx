@@ -1466,7 +1466,7 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
 
               <div>
                 <label className="text-[10px] font-bold uppercase text-[#9CA3AF] block mb-1">
-                  E-mail Google do Cliente (Opcional — garante sincronia instantânea)
+                  E-mail do Cliente (Opcional)
                 </label>
                 <input
                   type="email"

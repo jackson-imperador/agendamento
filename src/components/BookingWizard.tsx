@@ -7,9 +7,7 @@ import { validateAppointmentVipCoverage, phonesMatch } from '../utils/vipValidat
 import { VipValidationBadge } from './VipValidationBadge';
 import { PixPaymentCard } from './PixPaymentCard';
 import { PixConfig, DEFAULT_PIX_CONFIG, getSpecialDateFeeForDate } from '../utils/pix';
-import { QrCode, Smartphone } from 'lucide-react';
-import { signInWithGoogle } from '../firebase';
-import { findClientCloudProfile, upsertClientProfileInCloud } from '../services/firestoreSync';
+import { QrCode, Mail } from 'lucide-react';
 
 interface BookingWizardProps {
   preselectedBarberId?: string;
@@ -270,67 +268,19 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   // Client Details Form (auto-filled if user is logged in as an affiliated member)
   const [clientName, setClientName] = useState(currentUser?.name || '');
   const [clientPhone, setClientPhone] = useState(currentUser?.phone || '');
+  const [clientEmail, setClientEmail] = useState(currentUser?.email || '');
   const [clientNotes, setClientNotes] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [quickAuthTab, setQuickAuthTab] = useState<'register' | 'login'>('register');
   const [quickPassword, setQuickPassword] = useState('');
   const [showQuickPassword, setShowQuickPassword] = useState(false);
   const [quickAuthError, setQuickAuthError] = useState<string | null>(null);
-  const [googleBusy, setGoogleBusy] = useState(false);
-  const [pendingGoogleAuth, setPendingGoogleAuth] = useState<{
-    uid: string;
-    name: string;
-    email: string;
-  } | null>(null);
-
-  const handleQuickGoogleSignIn = async () => {
-    setQuickAuthError(null);
-    setGoogleBusy(true);
-    try {
-      const cred = await signInWithGoogle();
-      const fbUser = cred.user;
-      const fbEmail = (fbUser.email || '').trim().toLowerCase();
-
-      const cloudProfile = await findClientCloudProfile(fbUser.uid, fbEmail, fbUser.displayName);
-      if (cloudProfile) {
-        await upsertClientProfileInCloud(cloudProfile, barbers);
-        onQuickClientAuth?.(cloudProfile);
-        return;
-      }
-
-      const localMatch = registeredClients.find(
-        (c) => c.email && fbEmail && c.email.trim().toLowerCase() === fbEmail && c.phone.replace(/\D/g, '').length >= 8
-      );
-      if (localMatch) {
-        const syncedLocal: ClientUser = { ...localMatch, id: fbUser.uid, email: fbEmail };
-        await upsertClientProfileInCloud(syncedLocal, barbers);
-        onQuickClientAuth?.(syncedLocal);
-        return;
-      }
-
-      setPendingGoogleAuth({
-        uid: fbUser.uid,
-        name: fbUser.displayName || '',
-        email: fbEmail,
-      });
-      if (fbUser.displayName) setClientName(fbUser.displayName);
-      setQuickAuthTab('register');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes('popup-blocked')) {
-        setQuickAuthError('Janela do Google bloqueada. Se estiver no navegador do Instagram/WhatsApp, abra no Chrome ou Safari.');
-      } else {
-        setQuickAuthError('Não foi possível conectar com o Google agora. Você também pode concluir usando Nome, WhatsApp e Senha abaixo.');
-      }
-    } finally {
-      setGoogleBusy(false);
-    }
-  };
 
   useEffect(() => {
     if (currentUser) {
       if (currentUser.name) setClientName(currentUser.name);
       if (currentUser.phone) setClientPhone(currentUser.phone);
+      if (currentUser.email) setClientEmail(currentUser.email);
       setQuickAuthError(null);
     }
   }, [currentUser]);
@@ -434,64 +384,56 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
     }
   };
 
-  const handleQuickRegister = async () => {
+  const handleQuickRegister = () => {
     setQuickAuthError(null);
     const cleanName = clientName.trim();
-    const cleanPhoneDigits = clientPhone.replace(/\D/g, '');
+    const rawPhone = clientPhone.trim();
+    const cleanPhoneDigits = rawPhone.replace(/\D/g, '');
+    const cleanEmail = clientEmail.trim().toLowerCase();
     const cleanPass = quickPassword.trim();
-    if (cleanName.length < 2 || cleanPhoneDigits.length < 8) {
-      setQuickAuthError('Informe seu nome completo e um WhatsApp válido com DDD.');
+    const hasValidPhone = cleanPhoneDigits.length >= 8 && !rawPhone.includes('@');
+    const hasValidEmail = cleanEmail.includes('@') && cleanEmail.includes('.');
+
+    if (cleanName.length < 2) {
+      setQuickAuthError('Informe seu nome completo para continuar.');
       return;
     }
-
-    if (pendingGoogleAuth) {
-      setGoogleBusy(true);
-      try {
-        const googleUser: ClientUser = {
-          id: pendingGoogleAuth.uid,
-          name: cleanName,
-          email: pendingGoogleAuth.email,
-          phone: formatBrazilPhone(clientPhone) || clientPhone.trim(),
-          ...(cleanPass.length >= 4 ? { password: cleanPass } : {}),
-          memberCode: `IMP-${Math.floor(1000 + Math.random() * 9000)}`,
-          tier: 'Cliente Cadastrado',
-          points: 0,
-          joinedDate: new Intl.DateTimeFormat('pt-BR', { month: 'long', year: 'numeric' }).format(new Date()),
-        };
-        const cloudRes = await upsertClientProfileInCloud(googleUser, barbers);
-        if (!cloudRes.ok) {
-          setQuickAuthError('Não foi possível salvar seu cadastro na nuvem. Verifique sua conexão e tente novamente.');
-          return;
-        }
-        setPendingGoogleAuth(null);
-        setQuickPassword('');
-        if (onQuickClientAuth) {
-          onQuickClientAuth(googleUser);
-        }
-      } finally {
-        setGoogleBusy(false);
-      }
+    if (!hasValidPhone && !hasValidEmail) {
+      setQuickAuthError('Informe pelo menos um Celular/WhatsApp com DDD ou um E-mail válido.');
       return;
     }
-
+    if (cleanPhoneDigits.length > 0 && cleanPhoneDigits.length < 8) {
+      setQuickAuthError('Digite o número completo do celular/WhatsApp com DDD (ex: 21 99999-9999).');
+      return;
+    }
+    if (cleanEmail.length > 0 && !hasValidEmail) {
+      setQuickAuthError('Digite um e-mail válido (ex: nome@gmail.com).');
+      return;
+    }
     if (cleanPass.length < 4) {
       setQuickAuthError('Crie uma senha de login com pelo menos 4 caracteres para poder entrar depois.');
       return;
     }
 
-    const existingByPhone = registeredClients.find((c) => phonesMatch(c.phone, clientPhone));
-    const userToAuth: ClientUser = existingByPhone
+    const existingMatch = registeredClients.find(
+      (c) =>
+        (hasValidPhone && phonesMatch(c.phone, rawPhone)) ||
+        (hasValidEmail && c.email && c.email.trim().toLowerCase() === cleanEmail)
+    );
+    const formattedPhone = hasValidPhone ? formatBrazilPhone(rawPhone) || rawPhone : '';
+    const userToAuth: ClientUser = existingMatch
       ? {
-          ...existingByPhone,
+          ...existingMatch,
           name: cleanName,
-          phone: clientPhone.trim(),
+          phone: formattedPhone || existingMatch.phone,
+          email: hasValidEmail ? cleanEmail : existingMatch.email,
           password: cleanPass
         }
       : {
           id: `usr-${Date.now()}`,
           name: cleanName,
-          email: '',
-          phone: clientPhone.trim(),
+          email: hasValidEmail ? cleanEmail : '',
+          phone: formattedPhone,
           password: cleanPass,
           memberCode: `IMP-${Math.floor(1000 + Math.random() * 9000)}`,
           tier: 'Cliente Cadastrado',
@@ -509,10 +451,18 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
 
   const handleQuickLogin = () => {
     setQuickAuthError(null);
-    const cleanPhoneDigits = clientPhone.replace(/\D/g, '');
+    const rawIdentifier = clientPhone.trim();
+    const isEmailAttempt = rawIdentifier.includes('@');
+    const cleanPhone = isEmailAttempt ? '' : rawIdentifier;
+    const cleanEmail = isEmailAttempt ? rawIdentifier.toLowerCase() : clientEmail.trim().toLowerCase();
     const cleanPass = quickPassword.trim();
-    if (cleanPhoneDigits.length < 8) {
-      setQuickAuthError('Digite seu WhatsApp com DDD para localizar seu cadastro.');
+
+    if (!cleanPhone && !cleanEmail) {
+      setQuickAuthError('Digite seu Celular/WhatsApp com DDD ou E-mail cadastrado.');
+      return;
+    }
+    if (cleanPhone && cleanPhone.replace(/\D/g, '').length < 8) {
+      setQuickAuthError('Digite seu WhatsApp completo com DDD ou seu E-mail para entrar.');
       return;
     }
 
@@ -520,10 +470,14 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
       ...registeredClients,
       ...(registeredClients.some((c) => c.id === INITIAL_CLIENT_USER.id) ? [] : [INITIAL_CLIENT_USER])
     ];
-    const matched = allKnownClients.find((c) => phonesMatch(c.phone, clientPhone));
+    const matched = allKnownClients.find(
+      (c) =>
+        (cleanPhone && phonesMatch(c.phone, cleanPhone)) ||
+        (cleanEmail && c.email && c.email.trim().toLowerCase() === cleanEmail)
+    );
 
     if (!matched) {
-      setQuickAuthError('WhatsApp ainda não encontrado. Toque em "Novo Cliente" ao lado para cadastrar em segundos.');
+      setQuickAuthError('Cadastro ainda não encontrado. Toque em "Novo Cliente" ao lado para cadastrar em segundos.');
       return;
     }
 
@@ -610,7 +564,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
         null;
 
       const resolvedName = currentUser.name.trim() || clientName.trim() || 'Cliente';
-      const resolvedPhone = currentUser.phone.trim() || clientPhone.trim() || '(21) 97425-6339';
+      const resolvedPhone = currentUser.phone.trim() || currentUser.email?.trim() || 'Via E-mail';
 
       const newAppt: Appointment = {
         id: `IMP-${Math.floor(1000 + Math.random() * 9000)}`,
@@ -1466,7 +1420,9 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                       <ShieldCheck className="w-4 h-4 text-[#25D366] shrink-0" />
                       <div className="min-w-0 truncate">
                         <strong className="text-[#86efac] font-bold">{currentUser.name}</strong>
-                        <span className="text-[#A7F3D0]/80 font-mono ml-2">· {currentUser.phone}</span>
+                        <span className="text-[#A7F3D0]/80 font-mono ml-2">
+                          · {currentUser.phone || currentUser.email}
+                        </span>
                       </div>
                     </div>
                     {onLogoutClient && (
@@ -1476,6 +1432,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                           onLogoutClient();
                           setClientName('');
                           setClientPhone('');
+                          setClientEmail('');
                           setQuickAuthError(null);
                         }}
                         className="text-[11px] text-[#9CA3AF] hover:text-white underline underline-offset-2 shrink-0"
@@ -1516,27 +1473,11 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                             </span>
                           </div>
                           <p className="text-[11px] text-[#9CA3AF] mt-0.5">
-                            Exigência da barbearia para confirmar sua vaga e enviar lembretes no WhatsApp.
+                            Cadastre-se em segundos usando seu celular ou e-mail para confirmar sua vaga.
                           </p>
                         </div>
                       </div>
                     </div>
-
-                    {pendingGoogleAuth ? (
-                      <div className="p-2.5 rounded-lg bg-[#111913] border border-[#25D366]/35 text-[11px] text-[#86efac]">
-                        Google conectado ({pendingGoogleAuth.email}). Confirme seu WhatsApp abaixo para sincronizar seu agendamento na nuvem.
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={googleBusy}
-                        onClick={handleQuickGoogleSignIn}
-                        className="w-full h-11 rounded-xl bg-white hover:bg-gray-100 text-[#0C0D0E] font-black text-xs flex items-center justify-center gap-2 shadow-md transition-all active:scale-[0.98] disabled:opacity-60"
-                      >
-                        <Smartphone className="w-4 h-4 text-[#D97706]" />
-                        <span>{googleBusy ? 'Conectando Google...' : 'Entrar com Google (1 Clique · Sincroniza Celulares)'}</span>
-                      </button>
-                    )}
 
                     {/* Fast Toggle: Novo Cliente vs Já Tenho Cadastro */}
                     <div className="grid grid-cols-2 bg-[#121314] p-1 rounded-lg border border-white/[0.08]">
@@ -1552,7 +1493,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                             : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
                         }`}
                       >
-                        Novo Cliente (3 campos)
+                        Novo Cliente (Celular ou E-mail)
                       </button>
                       <button
                         type="button"
@@ -1593,7 +1534,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
 
                     {quickAuthTab === 'register' ? (
                       <div className="space-y-3">
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           <div>
                             <label htmlFor="quick-register-name" className="text-[11px] font-bold tracking-[0.08em] uppercase text-[#9CA3AF] block mb-1.5">
                               Nome Completo *
@@ -1615,16 +1556,16 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
 
                           <div>
                             <label htmlFor="quick-register-whatsapp" className="text-[11px] font-bold tracking-[0.08em] uppercase text-[#9CA3AF] block mb-1.5">
-                              WhatsApp com DDD *
+                              Celular / WhatsApp com DDD
                             </label>
                             <div className="relative">
                               <Phone className="w-4 h-4 text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2" />
                               <input
                                 id="quick-register-whatsapp"
-                                name="username"
+                                name="tel"
                                 type="tel"
                                 inputMode="tel"
-                                autoComplete="section-client username"
+                                autoComplete="section-client tel"
                                 value={clientPhone}
                                 onChange={(e) => {
                                   setClientPhone(formatBrazilPhone(e.target.value));
@@ -1632,6 +1573,29 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                                 }}
                                 placeholder="(21) 99999-9999"
                                 className="w-full h-[48px] pl-9 pr-3.5 bg-[#121314] border border-white/[0.1] rounded-md text-base sm:text-sm text-[#F3F4F6] focus:outline-none focus:border-[#F59E0B] focus:ring-2 focus:ring-[#F59E0B]/20 transition-all font-mono"
+                              />
+                            </div>
+                          </div>
+
+                          <div>
+                            <label htmlFor="quick-register-email" className="text-[11px] font-bold tracking-[0.08em] uppercase text-[#9CA3AF] block mb-1.5">
+                              E-mail <span className="font-normal text-[#6B7280] lowercase">(ou use só o celular)</span>
+                            </label>
+                            <div className="relative">
+                              <Mail className="w-4 h-4 text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2" />
+                              <input
+                                id="quick-register-email"
+                                name="email"
+                                type="email"
+                                inputMode="email"
+                                autoComplete="section-client email"
+                                value={clientEmail}
+                                onChange={(e) => {
+                                  setClientEmail(e.target.value);
+                                  if (quickAuthError) setQuickAuthError(null);
+                                }}
+                                placeholder="seu@email.com"
+                                className="w-full h-[48px] pl-9 pr-3.5 bg-[#121314] border border-white/[0.1] rounded-md text-base sm:text-sm text-[#F3F4F6] focus:outline-none focus:border-[#F59E0B] focus:ring-2 focus:ring-[#F59E0B]/20 transition-all"
                               />
                             </div>
                           </div>
@@ -1687,23 +1651,28 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           <div>
                             <label htmlFor="quick-login-whatsapp" className="text-[11px] font-bold tracking-[0.08em] uppercase text-[#9CA3AF] block mb-1.5">
-                              Seu WhatsApp Cadastrado *
+                              Celular / WhatsApp ou E-mail *
                             </label>
                             <div className="relative">
                               <Phone className="w-4 h-4 text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2" />
                               <input
                                 id="quick-login-whatsapp"
                                 name="username"
-                                type="tel"
-                                inputMode="tel"
+                                type="text"
+                                inputMode="text"
                                 autoComplete="section-client username"
                                 value={clientPhone}
                                 onChange={(e) => {
-                                  setClientPhone(formatBrazilPhone(e.target.value));
+                                  const raw = e.target.value;
+                                  if (/^[\d\s().+-]*$/.test(raw)) {
+                                    setClientPhone(formatBrazilPhone(raw));
+                                  } else {
+                                    setClientPhone(raw);
+                                  }
                                   if (quickAuthError) setQuickAuthError(null);
                                 }}
-                                placeholder="(21) 99999-9999"
-                                className="w-full h-[48px] pl-9 pr-3.5 bg-[#121314] border border-white/[0.1] rounded-md text-base sm:text-sm text-[#F3F4F6] focus:outline-none focus:border-[#F59E0B] focus:ring-2 focus:ring-[#F59E0B]/20 transition-all font-mono"
+                                placeholder="(21) 99999-9999 ou seu@email.com"
+                                className="w-full h-[48px] pl-9 pr-3.5 bg-[#121314] border border-white/[0.1] rounded-md text-base sm:text-sm text-[#F3F4F6] focus:outline-none focus:border-[#F59E0B] focus:ring-2 focus:ring-[#F59E0B]/20 transition-all"
                               />
                             </div>
                           </div>
@@ -1739,18 +1708,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                           </div>
                         </div>
 
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                          {onOpenAuthModal ? (
-                            <button
-                              type="button"
-                              onClick={onOpenAuthModal}
-                              className="text-[11px] text-[#9CA3AF] hover:text-[#FBBF24] underline underline-offset-2 text-left"
-                            >
-                              Prefere entrar com e-mail? Abrir tela completa
-                            </button>
-                          ) : (
-                            <span />
-                          )}
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-end gap-2.5">
                           <button
                             type="button"
                             onClick={handleQuickLogin}

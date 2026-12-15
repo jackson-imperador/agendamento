@@ -937,20 +937,16 @@ export default function App() {
       : { ...user, tier: 'Cliente Cadastrado' };
     setCurrentUser(normalizedUser);
     setRegisteredClients((prev) => {
-      const exists = prev.some(
-        (c) =>
-          c.id === normalizedUser.id ||
-          phonesMatch(c.phone, normalizedUser.phone) ||
-          c.name.trim().toLowerCase() === normalizedUser.name.trim().toLowerCase()
-      );
+      const cleanEmail = (normalizedUser.email || '').trim().toLowerCase();
+      const matchesUser = (c: ClientUser) =>
+        c.id === normalizedUser.id ||
+        phonesMatch(c.phone, normalizedUser.phone) ||
+        Boolean(cleanEmail && c.email && c.email.trim().toLowerCase() === cleanEmail) ||
+        c.name.trim().toLowerCase() === normalizedUser.name.trim().toLowerCase();
+
+      const exists = prev.some(matchesUser);
       if (exists) {
-        return prev.map((c) =>
-          c.id === normalizedUser.id ||
-          phonesMatch(c.phone, normalizedUser.phone) ||
-          c.name.trim().toLowerCase() === normalizedUser.name.trim().toLowerCase()
-            ? { ...c, ...normalizedUser }
-            : c
-        );
+        return prev.map((c) => (matchesUser(c) ? { ...c, ...normalizedUser } : c));
       }
       return [normalizedUser, ...prev];
     });
@@ -1213,13 +1209,16 @@ export default function App() {
   };
 
   const handleActivateVipSubscription = (sub: Omit<VipSubscriber, 'id' | 'startedAt'>): boolean => {
-    if (!currentUser || !currentUser.name.trim() || currentUser.phone.replace(/\D/g, '').length < 8) {
+    const hasValidPhone = Boolean(currentUser && currentUser.phone.replace(/\D/g, '').length >= 8);
+    const hasValidEmail = Boolean(currentUser && currentUser.email && currentUser.email.includes('@'));
+    if (!currentUser || !currentUser.name.trim() || (!hasValidPhone && !hasValidEmail)) {
       return false;
     }
 
     const isClientKnown =
       isRegisteredClientMatch(sub.clientName, sub.clientPhone, registeredClients, appointments) ||
-      phonesMatch(currentUser.phone, sub.clientPhone);
+      phonesMatch(currentUser.phone, sub.clientPhone) ||
+      Boolean(hasValidEmail && currentUser.email?.trim().toLowerCase() === sub.clientPhone.trim().toLowerCase());
 
     if (!isClientKnown) {
       return false;
