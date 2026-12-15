@@ -10,7 +10,9 @@ import {
   Users,
   Lock,
   Ban,
-  ChevronRight
+  ChevronRight,
+  MessageCircle,
+  CreditCard
 } from 'lucide-react';
 import { Appointment, Barber, BlockedSlot, ClientUser } from '../types';
 import {
@@ -19,7 +21,9 @@ import {
   computeSlotAvailability,
   computeAnyBarberSlotAvailability,
   countClientsAhead,
-  DEFAULT_BASE_TIME_SLOTS
+  DEFAULT_BASE_TIME_SLOTS,
+  formatBarberWhatsAppUrl,
+  getWhatsAppPaymentSummaryLines
 } from '../utils/formatters';
 import { phonesMatch } from '../utils/vipValidation';
 
@@ -33,6 +37,8 @@ interface AppointmentsScreenProps {
   blockedSlots?: BlockedSlot[];
   baseTimeSlots?: string[];
   onBookSlot?: (barberId: string, date: string, time: string) => void;
+  shopWhatsApp?: string;
+  whatsappDestination?: 'owner' | 'barber' | 'both';
 }
 
 export const AppointmentsScreen: React.FC<AppointmentsScreenProps> = ({
@@ -44,7 +50,9 @@ export const AppointmentsScreen: React.FC<AppointmentsScreenProps> = ({
   barbers = [],
   blockedSlots = [],
   baseTimeSlots = DEFAULT_BASE_TIME_SLOTS,
-  onBookSlot
+  onBookSlot,
+  shopWhatsApp = '(21) 97425-6339',
+  whatsappDestination = 'barber'
 }) => {
   const [activeTab, setActiveTab] = useState<'live' | 'upcoming' | 'history'>('live');
 
@@ -510,6 +518,14 @@ export const AppointmentsScreen: React.FC<AppointmentsScreenProps> = ({
           ) : (
             upcomingAppointments.map((appt) => {
               const isInProgress = appt.status === 'in_progress';
+              const paymentSummary = getWhatsAppPaymentSummaryLines(appt);
+              const assignedBarber = barbers.find((b) => b.id === appt.barberId);
+              const targetWaPhone =
+                whatsappDestination === 'owner'
+                  ? shopWhatsApp
+                  : assignedBarber?.phone || shopWhatsApp;
+              const barberWaUrl = formatBarberWhatsAppUrl(targetWaPhone, appt);
+
               return (
                 <div
                   key={appt.id}
@@ -584,6 +600,38 @@ export const AppointmentsScreen: React.FC<AppointmentsScreenProps> = ({
                         <strong className="text-[#F3F4F6]">{appt.barberName}</strong>
                       </span>
                     </div>
+                  </div>
+
+                  {/* Payment Status Callout */}
+                  <div
+                    className={`p-3 rounded-lg border text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
+                      paymentSummary.isPaidDeclaration
+                        ? paymentSummary.isPartialPaid
+                          ? 'bg-[#221A10] border-[#F59E0B]/40 text-[#FDE68A]'
+                          : 'bg-[#142318] border-[#25D366]/35 text-[#86efac]'
+                        : 'bg-[#1f1315] border-red-400/35 text-[#ffb4ab]'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2">
+                      <CreditCard className="w-4 h-4 shrink-0 mt-0.5" />
+                      <div>
+                        <strong className="block">{paymentSummary.statusLabel}</strong>
+                        <span className="text-[11px] opacity-90">
+                          {paymentSummary.isVipFree
+                            ? 'Atendimento incluso no Plano VIP.'
+                            : `Já Pago: ${formatCurrencyBRL(paymentSummary.paidAmount)} · Falta Pagar: ${formatCurrencyBRL(paymentSummary.remainingAmount)}`}
+                        </span>
+                      </div>
+                    </div>
+                    <a
+                      href={barberWaUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-3 py-1.5 rounded-lg bg-[#25D366] hover:bg-[#20ba59] text-[#0C0D0E] font-black text-[11px] uppercase tracking-wider flex items-center justify-center gap-1.5 shrink-0 transition-all"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5 fill-current" />
+                      <span>Confirmar no WhatsApp</span>
+                    </a>
                   </div>
 
                   {appt.clientNotes && (

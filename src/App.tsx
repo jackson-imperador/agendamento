@@ -1753,7 +1753,7 @@ export default function App() {
 
   const renderLiveCallToast = () => (
     <AnimatePresence>
-      {liveCallToast && (
+      {liveCallToast && !(confirmedAppointment && userRole === 'client') && (
         <motion.div
           initial={{ opacity: 0, y: 50, scale: 0.95 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -2580,6 +2580,8 @@ export default function App() {
                         blockedSlots={effectiveBlockedSlots}
                         baseTimeSlots={baseTimeSlots}
                         onBookSlot={handleBookSlotFromSchedule}
+                        shopWhatsApp={atelierConfig.mainWhatsApp || atelierConfig.phone}
+                        whatsappDestination={atelierConfig.whatsappDestination}
                       />
                     )}
 
@@ -2640,13 +2642,19 @@ export default function App() {
                     pixAmount: details.pixAmount,
                   }
                 : {}),
+              ...(decision === 'not_paid'
+                ? {
+                    pixStatus: 'pending',
+                    paymentStatus: 'pending',
+                  }
+                : {}),
             };
             const targetAppt = appointmentsRef.current.find((a) => a.id === appId) || confirmedAppointment;
             const summaryLabel = targetAppt
               ? getWhatsAppPaymentSummaryLines({ ...targetAppt, ...patch }).statusLabel
               : decision === 'paid_with_receipt'
-              ? '✅ SERVIÇO PAGO VIA PIX'
-              : '⏳ SERVIÇO AINDA NÃO PAGO';
+              ? '✅ JÁ PAGO VIA PIX'
+              : '❌ AINDA NÃO PAGO';
 
             setAppointments((prev) =>
               prev.map((a) => (a.id === appId ? { ...a, ...patch } : a))
@@ -2660,6 +2668,11 @@ export default function App() {
                   ? { ...n, clientPaymentChoice: decision, paymentSummary: summaryLabel }
                   : n
               )
+            );
+            setLiveCallToast((prev) =>
+              prev && prev.appointmentId === appId
+                ? { ...prev, clientPaymentChoice: decision, paymentSummary: summaryLabel }
+                : prev
             );
             updateAppointmentFieldsInCloud(appId, patch, clientOwnerId).catch((err) =>
               console.warn('Erro ao salvar escolha de pagamento na nuvem:', err)
@@ -2684,7 +2697,7 @@ export default function App() {
                   pixAmount: amount,
                   clientPaymentChoice: 'paid_with_receipt',
                 }).statusLabel
-              : '✅ SERVIÇO PAGO VIA PIX';
+              : '✅ JÁ PAGO VIA PIX';
 
             setAppointments((prev) =>
               prev.map((a) =>
@@ -2718,6 +2731,11 @@ export default function App() {
                   ? { ...n, clientPaymentChoice: 'paid_with_receipt', paymentSummary: summaryLabel }
                   : n
               )
+            );
+            setLiveCallToast((prev) =>
+              prev && prev.appointmentId === appId
+                ? { ...prev, clientPaymentChoice: 'paid_with_receipt', paymentSummary: summaryLabel }
+                : prev
             );
             updateAppointmentFieldsInCloud(
               appId,

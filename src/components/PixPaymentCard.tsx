@@ -11,6 +11,7 @@ interface PixPaymentCardProps {
   alreadyPaid?: boolean;
   whatsappReceiptUrl?: string;
   onPaymentConfirmed?: (type: 'sinal' | 'total', amount: number) => void;
+  onPaymentTypeChange?: (type: 'sinal' | 'total', amount: number) => void;
   compact?: boolean;
   customDepositAmount?: number;
   customDepositLabel?: string;
@@ -27,6 +28,7 @@ export const PixPaymentCard: React.FC<PixPaymentCardProps> = ({
   alreadyPaid = false,
   whatsappReceiptUrl,
   onPaymentConfirmed,
+  onPaymentTypeChange,
   customDepositAmount,
   customDepositLabel,
   customTotalLabel,
@@ -173,6 +175,7 @@ export const PixPaymentCard: React.FC<PixPaymentCardProps> = ({
             onClick={() => {
               setPaymentType('sinal');
               setPixReported(false);
+              onPaymentTypeChange?.('sinal', depositAmount);
             }}
             className={`py-2 px-2 rounded-lg flex flex-col sm:flex-row items-center justify-center gap-1 transition-all ${
               paymentType === 'sinal'
@@ -189,6 +192,7 @@ export const PixPaymentCard: React.FC<PixPaymentCardProps> = ({
             onClick={() => {
               setPaymentType('total');
               setPixReported(false);
+              onPaymentTypeChange?.('total', totalAmount);
             }}
             className={`py-2 px-2 rounded-lg flex flex-col sm:flex-row items-center justify-center gap-1 transition-all ${
               paymentType === 'total'

@@ -49,7 +49,13 @@ import {
   Bell
 } from 'lucide-react';
 import { Service, Barber, AtelierConfig, BlockedSlot, Appointment, SlotAvailability, Course, GalleryItem, Reward, VipClubConfig, VipSubscriptionPlan, VipSubscriber, SpecialtyCategory, PixConfig, BlockedClient, ClientUser, BarberNotification } from '../types';
-import { formatCurrencyBRL, generateDatesList, computeSlotAvailability, playNotificationChime } from '../utils/formatters';
+import {
+  formatCurrencyBRL,
+  generateDatesList,
+  computeSlotAvailability,
+  playNotificationChime,
+  getWhatsAppPaymentSummaryLines
+} from '../utils/formatters';
 import { MetricsScreen } from './MetricsScreen';
 import { ClientsTab } from './ClientsTab';
 import { ImageFitControl } from './ImageFitControl';
@@ -1494,12 +1500,23 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                   {notifications.slice(0, 15).map((n) => {
                     const targetBarber = localBarbers.find((b) => b.id === n.barberId);
                     const matchingAppt = appointments.find((a) => a.id === n.appointmentId);
+                    const paySummary = getWhatsAppPaymentSummaryLines(
+                      matchingAppt || {
+                        id: n.appointmentId,
+                        clientName: n.clientName,
+                        clientPhone: n.clientPhone,
+                        serviceName: n.serviceName,
+                        dateFormatted: n.dateFormatted,
+                        time: n.time,
+                        price: n.price,
+                        clientPaymentChoice: n.clientPaymentChoice,
+                      }
+                    );
                     const cleanDigits = (n.clientPhone || '').replace(/\D/g, '');
                     const waPhone = cleanDigits.length <= 11 ? `55${cleanDigits}` : cleanDigits;
                     const waHref = `https://wa.me/${waPhone}?text=${encodeURIComponent(
-                      `Olá ${n.clientName}! Recebemos seu agendamento na Barbearia IMPERADOR (${n.serviceName}) para ${n.dateFormatted} às ${n.time}.`
+                      `Olá ${n.clientName}! Recebemos seu agendamento na Barbearia IMPERADOR (${n.serviceName}) para ${n.dateFormatted} às ${n.time}. Situação do pagamento: ${paySummary.statusLabel}.`
                     )}`;
-                    const paymentChoice = matchingAppt?.clientPaymentChoice || n.clientPaymentChoice;
                     return (
                       <div
                         key={n.id}
@@ -1516,19 +1533,28 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                             <span className="font-mono text-[10px] text-[#FBBF24] bg-[#F59E0B]/10 px-1.5 py-0.5 rounded">
                               {n.dateFormatted} · {n.time}
                             </span>
-                            {paymentChoice === 'paid_with_receipt' && (
-                              <span className="text-[10px] font-bold text-[#86efac] bg-[#142318] border border-[#25D366]/40 px-1.5 py-0.5 rounded">
-                                Pix Pago (Conferir Zap)
-                              </span>
-                            )}
-                            {paymentChoice === 'not_paid' && (
-                              <span className="text-[10px] font-bold text-[#FDE68A] bg-[#221A10] border border-[#F59E0B]/35 px-1.5 py-0.5 rounded">
-                                Ainda Não Pago
-                              </span>
-                            )}
+                            <span
+                              className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${
+                                paySummary.isPaidDeclaration
+                                  ? paySummary.isPartialPaid
+                                    ? 'text-[#FDE68A] bg-[#221A10] border-[#F59E0B]/35'
+                                    : 'text-[#86efac] bg-[#142318] border-[#25D366]/40'
+                                  : 'text-[#ffb4ab] bg-[#241315] border-red-400/35'
+                              }`}
+                            >
+                              {paySummary.statusLabel}
+                            </span>
                           </div>
                           <p className="text-[11px] text-[#9CA3AF]">
-                            {n.serviceName} · Barbeiro: <strong className="text-white">{targetBarber?.name || matchingAppt?.barberName || 'Profissional'}</strong> · {formatCurrencyBRL(n.price)}
+                            {n.serviceName} · Barbeiro: <strong className="text-white">{targetBarber?.name || matchingAppt?.barberName || 'Profissional'}</strong> · Total: {formatCurrencyBRL(n.price)}
+                            {!paySummary.isVipFree && (
+                              <>
+                                {' '}· <span className="text-[#86efac]">Pago: {formatCurrencyBRL(paySummary.paidAmount)}</span> ·{' '}
+                                <span className={paySummary.remainingAmount > 0 ? 'text-[#FBBF24] font-bold' : 'text-[#86efac]'}>
+                                  Falta: {formatCurrencyBRL(paySummary.remainingAmount)}
+                                </span>
+                              </>
+                            )}
                           </p>
                         </div>
 

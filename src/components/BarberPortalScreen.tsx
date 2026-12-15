@@ -24,7 +24,13 @@ import {
   X
 } from 'lucide-react';
 import { Barber, Appointment, BarberNotification, BlockedSlot, BlockedClient, ClientUser, GalleryItem, VipSubscriber, VipClubConfig } from '../types';
-import { formatCurrencyBRL, generateDatesList, playNotificationChime, formatBarberWhatsAppUrl } from '../utils/formatters';
+import {
+  formatCurrencyBRL,
+  generateDatesList,
+  playNotificationChime,
+  formatBarberWhatsAppUrl,
+  getWhatsAppPaymentSummaryLines
+} from '../utils/formatters';
 import { DEFAULT_VIP_PLANS, INITIAL_VIP_SUBSCRIBERS } from '../data/barberData';
 import { validateAppointmentVipCoverage } from '../utils/vipValidation';
 import { VipValidationBadge } from './VipValidationBadge';
@@ -483,12 +489,28 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
             ) : (
               <div className="space-y-3">
                 {myNotifications.map((notif) => {
+                  const matchingAppt = appointments.find((a) => a.id === notif.appointmentId);
+                  const notifPaySummary = getWhatsAppPaymentSummaryLines(
+                    matchingAppt || {
+                      id: notif.appointmentId,
+                      clientName: notif.clientName,
+                      clientPhone: notif.clientPhone,
+                      serviceName: notif.serviceName,
+                      dateFormatted: notif.dateFormatted,
+                      time: notif.time,
+                      price: notif.price,
+                      clientPaymentChoice: notif.clientPaymentChoice,
+                    }
+                  );
+
                   const cleanPhone = notif.clientPhone.replace(/\D/g, '');
                   const fullPhone = cleanPhone.length <= 11 ? `55${cleanPhone}` : cleanPhone;
-                  const replyMsg = `Olá, ${notif.clientName}! Aqui é o ${currentBarber.name} da Barbearia IMPERADOR. Recebi seu agendamento para ${notif.dateFormatted} às ${notif.time} (${notif.serviceName}). Te espero na cadeira!`;
+                  const replyMsg =
+                    `Olá, ${notif.clientName}! Aqui é o ${currentBarber.name} da Barbearia IMPERADOR. ` +
+                    `Recebi seu agendamento para ${notif.dateFormatted} às ${notif.time} (${notif.serviceName}). ` +
+                    `Situação do pagamento: ${notifPaySummary.statusLabel}. Te espero na cadeira!`;
                   const whatsappLink = `https://wa.me/${fullPhone}?text=${encodeURIComponent(replyMsg)}`;
 
-                  const matchingAppt = appointments.find((a) => a.id === notif.appointmentId);
                   const isPaidNotif = matchingAppt ? (matchingAppt.paymentStatus === 'paid' || matchingAppt.pixStatus === 'paid') : false;
                   const notifVipValidation = validateAppointmentVipCoverage(
                     matchingAppt || {
@@ -537,25 +559,24 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
 
                           <div className="pt-1 flex flex-wrap items-center gap-2">
                             <VipValidationBadge validation={notifVipValidation} compact />
-                            {!matchingAppt && (notif.clientPaymentChoice || notif.paymentSummary) && (
-                              <span
-                                className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
-                                  notif.clientPaymentChoice === 'paid_with_receipt'
-                                    ? 'text-[#86efac] bg-[#142318] border-[#25D366]/40'
-                                    : 'text-[#FDE68A] bg-[#221A10] border-[#F59E0B]/35'
-                                }`}
-                              >
-                                {notif.paymentSummary ||
-                                  (notif.clientPaymentChoice === 'paid_with_receipt'
-                                    ? '⚡ Cliente informou Pix PAGO · Conferir no Zap'
-                                    : '⏳ Cliente marcou: Ainda Não Pago')}
-                              </span>
-                            )}
+                            <span
+                              className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
+                                notifPaySummary.isPaidDeclaration
+                                  ? notifPaySummary.isPartialPaid
+                                    ? 'text-[#FDE68A] bg-[#221A10] border-[#F59E0B]/40'
+                                    : 'text-[#86efac] bg-[#142318] border-[#25D366]/40'
+                                  : 'text-[#ffb4ab] bg-[#241315] border-red-400/35'
+                              }`}
+                            >
+                              {notifPaySummary.statusLabel}
+                              {!notifPaySummary.isVipFree &&
+                                ` · Pago: ${formatCurrencyBRL(notifPaySummary.paidAmount)} · Falta: ${formatCurrencyBRL(notifPaySummary.remainingAmount)}`}
+                            </span>
                           </div>
 
                           {matchingAppt && (
                             <div className="flex flex-wrap items-center gap-2 pt-1.5 mt-1 border-t border-white/[0.05]">
-                              <span className="text-[10px] font-bold uppercase text-[#9CA3AF]">Pagamento:</span>
+                              <span className="text-[10px] font-bold uppercase text-[#9CA3AF]">Dar Baixa no Pagamento:</span>
                               <div className="inline-flex items-center rounded-lg bg-[#0C0D0E] p-0.5 border border-white/10">
                                 <button
                                   type="button"
@@ -582,16 +603,6 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
                                   <span>Pago</span>
                                 </button>
                               </div>
-                              {!isPaidNotif && matchingAppt.clientPaymentChoice === 'paid_with_receipt' && (
-                                <span className="text-[10px] font-bold text-[#86efac] bg-[#142318] border border-[#25D366]/40 px-2 py-0.5 rounded">
-                                  ⚡ Cliente informou Pix PAGO · Conferir comprovante no Zap
-                                </span>
-                              )}
-                              {!isPaidNotif && matchingAppt.clientPaymentChoice === 'not_paid' && (
-                                <span className="text-[10px] font-bold text-[#FDE68A] bg-[#221A10] border border-[#F59E0B]/35 px-2 py-0.5 rounded">
-                                  ⏳ Cliente marcou: Ainda Não Pago
-                                </span>
-                              )}
                             </div>
                           )}
                         </div>

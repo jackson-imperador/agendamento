@@ -99,14 +99,8 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
     appointment.baseServicePrice ??
     (hasSpecialFee ? Math.max(0, appointment.price - (appointment.specialDateFee || 0)) : appointment.price);
 
-  const paidAmount = isVipFree
-    ? 0
-    : resolvedDecision === 'paid_with_receipt'
-    ? appointment.pixAmount && appointment.pixAmount > 0
-      ? appointment.pixAmount
-      : appointment.price
-    : 0;
-  const remainingAmount = Math.max(0, appointment.price - paidAmount);
+  const paidAmount = paymentSummary.paidAmount;
+  const remainingAmount = paymentSummary.remainingAmount;
 
   const handleSelectPaidWithReceipt = () => {
     setPaymentDecision('paid_with_receipt');
@@ -142,6 +136,16 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
     }, 120);
   };
 
+  const ensureDecisionBeforeExit = () => {
+    if (isDecisionPending) {
+      onPaymentDecision?.(appointment.id, 'not_paid', {
+        paymentMethod: 'presencial',
+        paymentType: 'presencial',
+        pixAmount: 0,
+      });
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-200"
@@ -153,7 +157,10 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
       <div className="relative w-full max-w-lg max-h-full overflow-y-auto overflow-x-hidden scrollbar-none rounded-2xl bg-[#151719]/95 border border-[#F59E0B]/30 shadow-[0_20px_50px_rgba(0,0,0,0.9)]">
         {/* Close Button */}
         <button
-          onClick={onClose}
+          onClick={() => {
+            ensureDecisionBeforeExit();
+            onClose();
+          }}
           className="absolute top-3 right-3 sm:top-4 sm:right-4 z-20 w-9 h-9 rounded-full bg-[#1D2125] border border-white/10 flex items-center justify-center text-[#9CA3AF] hover:text-[#F3F4F6] transition-colors"
         >
           <X className="w-4 h-4" />
@@ -406,6 +413,15 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
               hideSinalToggle={Boolean(appointment.coveredByVipPlan && appointment.specialDateFee)}
               alreadyPaid={isVerifiedPaid}
               whatsappReceiptUrl={primaryWhatsappUrl}
+              onPaymentTypeChange={(type, amount) => {
+                if (resolvedDecision === 'paid_with_receipt') {
+                  onPaymentDecision?.(appointment.id, 'paid_with_receipt', {
+                    paymentMethod: 'pix',
+                    paymentType: type,
+                    pixAmount: amount,
+                  });
+                }
+              }}
               onPaymentConfirmed={(type, amount) => {
                 setPaymentDecision('paid_with_receipt');
                 onPixPaymentConfirmed?.(appointment.id, type, amount);
@@ -493,21 +509,50 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
               </div>
 
               <div className="p-3 rounded-lg bg-[#054640]/50 border border-[#25D366]/20 text-[11px] text-[#E3E2E3] font-mono space-y-1 leading-relaxed">
-                <p className="font-bold text-[#86efac]">🚨 NOVO AGENDAMENTO CONFIRMADO</p>
+                <p className="font-bold text-[#86efac]">🚨 NOVO AGENDAMENTO - BARBEARIA IMPERADOR 👑</p>
+                <p className={`font-black ${
+                  paymentSummary.isPaidDeclaration
+                    ? paymentSummary.isPartialPaid
+                      ? 'text-[#FBBF24]'
+                      : 'text-[#86efac]'
+                    : 'text-[#ffb4ab]'
+                }`}>
+                  {paymentSummary.headlineStatus}
+                </p>
                 <p>💈 Barbeiro: <strong className="text-white">{appointment.barberName}</strong></p>
                 <p>👤 Cliente: <strong className="text-white">{appointment.clientName}</strong> ({appointment.clientPhone})</p>
                 <p>✂️ Serviço: <strong className="text-[#FBBF24]">{appointment.serviceName}</strong></p>
-                {appointment.specialDateFee && appointment.specialDateFee > 0 && (
-                  <p>✨ Taxa p/ Marcar a Vez (À Parte): <strong className="text-[#FBBF24]">+ {formatCurrencyBRL(appointment.specialDateFee)}</strong> <span className="text-[#9CA3AF]">(não abate do serviço)</span></p>
-                )}
-                <p>📅 Data: {appointment.dateFormatted} às {appointment.time} (Horário já reservado)</p>
-                <p>💰 Valor Total: {formatCurrencyBRL(appointment.price)}</p>
-                <p className={paymentSummary.isPaidDeclaration ? 'text-[#86efac] font-bold' : 'text-[#FBBF24] font-bold'}>
-                  💳 Status do Pagamento: {paymentSummary.statusLabel}
-                </p>
-                {paymentSummary.receiptLine && (
-                  <p className="text-white">📎 Comprovante / Obs: {paymentSummary.receiptLine}</p>
-                )}
+                <p>📅 Data: {appointment.dateFormatted} às <strong className="text-white">{appointment.time}</strong></p>
+
+                <div className="pt-1.5 mt-1 border-t border-white/15 space-y-0.5">
+                  <p className="font-bold text-[#FBBF24]">💳 INFORMAÇÕES DO PAGAMENTO:</p>
+                  <p className={paymentSummary.isPaidDeclaration ? 'text-[#86efac] font-bold' : 'text-[#ffb4ab] font-bold'}>
+                    • Já Pagou?: {
+                      paymentSummary.isVipFree
+                        ? 'SIM — Incluso no Plano VIP Ativo'
+                        : paymentSummary.isVerifiedPaid
+                        ? `SIM — Pago e Conferido (${formatCurrencyBRL(paidAmount)})`
+                        : paymentSummary.isPaidDeclaration
+                        ? paymentSummary.isPartialPaid
+                          ? `PARCIAL — Pagou ${formatCurrencyBRL(paidAmount)} via Pix`
+                          : `SIM — Já Pagou ${formatCurrencyBRL(paidAmount)} via Pix`
+                        : 'NÃO — Ainda Não Pagou'
+                    }
+                  </p>
+                  <p>• Forma: {paymentSummary.paymentMethodLabel}</p>
+                  {appointment.specialDateFee && appointment.specialDateFee > 0 && (
+                    <p>• Taxa p/ Marcar a Vez (À Parte): <strong className="text-[#FBBF24]">+ {formatCurrencyBRL(appointment.specialDateFee)}</strong> <span className="text-[#9CA3AF]">(não abate do serviço)</span></p>
+                  )}
+                  <p>• Valor Total: {formatCurrencyBRL(appointment.price)}</p>
+                  <p>• Já Pago: <strong className="text-[#86efac]">{paymentSummary.isVipFree ? 'Incluso no Plano VIP' : formatCurrencyBRL(paidAmount)}</strong></p>
+                  <p>• Falta Pagar: <strong className={remainingAmount <= 0.01 ? 'text-[#86efac]' : 'text-[#FBBF24]'}>
+                    {remainingAmount <= 0.01 ? 'R$ 0,00 (Quitado)' : `${formatCurrencyBRL(remainingAmount)} (cobrar na barbearia)`}
+                  </strong></p>
+                  {paymentSummary.receiptLine && (
+                    <p className="text-white">📎 Comprovante / Obs: {paymentSummary.receiptLine}</p>
+                  )}
+                </div>
+
                 <p className="text-[10px] text-[#A7F3D0]/60 pt-1 border-t border-white/10">
                   🔖 Código: #{appointment.id}
                 </p>
@@ -571,13 +616,19 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
           {/* Primary View Action */}
           <div className="pt-2 flex flex-col gap-2">
             <button
-              onClick={onViewAppointments}
+              onClick={() => {
+                ensureDecisionBeforeExit();
+                onViewAppointments();
+              }}
               className="w-full h-11 rounded-lg bg-[#F59E0B] hover:bg-[#D97706] text-[#0C0D0E] font-bold text-xs uppercase tracking-wider transition-all shadow-[0_4px_16px_rgba(245,158,11,0.2)]"
             >
               Ver Meus Agendamentos
             </button>
             <button
-              onClick={onClose}
+              onClick={() => {
+                ensureDecisionBeforeExit();
+                onClose();
+              }}
               className="text-xs text-[#9CA3AF] hover:text-[#F3F4F6] py-1 text-center"
             >
               Fechar e Voltar ao Início

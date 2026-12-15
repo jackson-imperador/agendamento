@@ -669,6 +669,8 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
           ? undefined
           : isPixPaid && resolvedPaymentMethod === 'pix'
           ? 'paid_with_receipt'
+          : resolvedPaymentMethod === 'presencial'
+          ? 'not_paid'
           : undefined,
         clientName: resolvedName,
         clientPhone: resolvedPhone,

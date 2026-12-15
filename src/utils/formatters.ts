@@ -303,9 +303,14 @@ export type WhatsAppAppointmentPayload = {
 };
 
 export function getWhatsAppPaymentSummaryLines(appointment: WhatsAppAppointmentPayload): {
+  headlineStatus: string;
   statusLabel: string;
+  paymentMethodLabel: string;
+  paidAmount: number;
+  remainingAmount: number;
   receiptLine?: string;
   isPaidDeclaration: boolean;
+  isPartialPaid: boolean;
   isVerifiedPaid: boolean;
   isVipFree: boolean;
 } {
@@ -315,8 +320,13 @@ export function getWhatsAppPaymentSummaryLines(appointment: WhatsAppAppointmentP
 
   if (isVipFree) {
     return {
-      statusLabel: '👑 INCLUSO NO PLANO VIP ATIVO',
+      headlineStatus: '👑 PAGAMENTO: JÁ PAGO (INCLUSO NO PLANO VIP ATIVO)',
+      statusLabel: '👑 JÁ PAGO · Plano VIP Ativo',
+      paymentMethodLabel: 'Assinatura Clube VIP Ativa',
+      paidAmount: 0,
+      remainingAmount: 0,
       isPaidDeclaration: true,
+      isPartialPaid: false,
       isVerifiedPaid: true,
       isVipFree: true,
     };
@@ -324,29 +334,50 @@ export function getWhatsAppPaymentSummaryLines(appointment: WhatsAppAppointmentP
 
   if (isVerifiedPaid) {
     return {
-      statusLabel: '✅ SERVIÇO PAGO (Conferido pela barbearia)',
+      headlineStatus: '✅ PAGAMENTO: JÁ PAGO (CONFIRMADO PELA BARBEARIA)',
+      statusLabel: '✅ JÁ PAGO (Conferido pela barbearia)',
+      paymentMethodLabel: appointment.paymentMethod === 'pix' ? 'Pix (Conferido)' : 'Pago / Quitado na Barbearia',
+      paidAmount: appointment.price,
+      remainingAmount: 0,
       isPaidDeclaration: true,
+      isPartialPaid: false,
       isVerifiedPaid: true,
       isVipFree: false,
     };
   }
 
   if (appointment.clientPaymentChoice === 'paid_with_receipt') {
-    const paidVal = appointment.pixAmount && appointment.pixAmount > 0 ? appointment.pixAmount : appointment.price;
-    const remainingVal = Math.max(0, appointment.price - paidVal);
-    const isPartial = remainingVal > 0.01;
+    const rawPaid =
+      appointment.pixAmount && appointment.pixAmount > 0 ? appointment.pixAmount : appointment.price;
+    const paidAmount = Math.min(rawPaid, appointment.price);
+    const remainingAmount = Math.max(0, appointment.price - paidAmount);
+    const isPartialPaid = remainingAmount > 0.01;
+
     return {
-      statusLabel: isPartial
+      headlineStatus: isPartialPaid
         ? hasSpecialFee
-          ? `✅ TAXA P/ MARCAR A VEZ PAGA VIA PIX (${formatCurrencyBRL(paidVal)})`
-          : `✅ SINAL PAGO VIA PIX (${formatCurrencyBRL(paidVal)})`
-        : `✅ SERVIÇO PAGO VIA PIX (${formatCurrencyBRL(paidVal)})`,
-      receiptLine: isPartial
+          ? `⚠️ PAGAMENTO: PAGO PARCIAL (TAXA PIX ${formatCurrencyBRL(paidAmount)}) — FALTA ${formatCurrencyBRL(remainingAmount)} NO LOCAL`
+          : `⚠️ PAGAMENTO: PAGO PARCIAL (SINAL PIX ${formatCurrencyBRL(paidAmount)}) — FALTA ${formatCurrencyBRL(remainingAmount)} NO LOCAL`
+        : `✅ PAGAMENTO: JÁ PAGO VIA PIX (${formatCurrencyBRL(paidAmount)}) — CONFERIR COMPROVANTE`,
+      statusLabel: isPartialPaid
         ? hasSpecialFee
-          ? `Estou enviando o comprovante da taxa abaixo. O serviço (${formatCurrencyBRL(remainingVal)}) será pago à parte na barbearia.`
-          : `Estou enviando o comprovante logo abaixo (restante na barbearia: ${formatCurrencyBRL(remainingVal)}).`
+          ? `⚠️ TAXA PIX PAGA (${formatCurrencyBRL(paidAmount)}) · FALTA ${formatCurrencyBRL(remainingAmount)}`
+          : `⚠️ SINAL PIX PAGO (${formatCurrencyBRL(paidAmount)}) · FALTA ${formatCurrencyBRL(remainingAmount)}`
+        : `✅ JÁ PAGO VIA PIX (${formatCurrencyBRL(paidAmount)})`,
+      paymentMethodLabel: isPartialPaid
+        ? hasSpecialFee
+          ? 'Pix (Só Taxa p/ Marcar a Vez — Serviço na Barbearia)'
+          : 'Pix (Sinal de Reserva — Restante na Barbearia)'
+        : 'Pix (Valor Total)',
+      paidAmount,
+      remainingAmount,
+      receiptLine: isPartialPaid
+        ? hasSpecialFee
+          ? `Estou enviando o comprovante da taxa (${formatCurrencyBRL(paidAmount)}) abaixo. O serviço (${formatCurrencyBRL(remainingAmount)}) será pago à parte na barbearia.`
+          : `Estou enviando o comprovante do sinal (${formatCurrencyBRL(paidAmount)}) abaixo. Falta pagar ${formatCurrencyBRL(remainingAmount)} na barbearia.`
         : 'Estou enviando o comprovante logo abaixo para conferência.',
       isPaidDeclaration: true,
+      isPartialPaid,
       isVerifiedPaid: false,
       isVipFree: false,
     };
@@ -356,11 +387,19 @@ export function getWhatsAppPaymentSummaryLines(appointment: WhatsAppAppointmentP
     appointment.baseServicePrice ?? Math.max(0, appointment.price - (appointment.specialDateFee || 0));
 
   return {
-    statusLabel: '⏳ SERVIÇO AINDA NÃO PAGO',
+    headlineStatus: `❌ PAGAMENTO: AINDA NÃO PAGO — COBRAR ${formatCurrencyBRL(appointment.price)} NO LOCAL`,
+    statusLabel: `❌ AINDA NÃO PAGO (${formatCurrencyBRL(appointment.price)} a pagar)`,
+    paymentMethodLabel:
+      appointment.paymentMethod === 'pix'
+        ? 'Pix Pendente (ainda não enviado)'
+        : 'Pagar Depois / Presencial na Barbearia',
+    paidAmount: 0,
+    remainingAmount: appointment.price,
     receiptLine: hasSpecialFee
-      ? `Pagamento pendente (Serviço ${formatCurrencyBRL(serviceValForMsg)} + Taxa à parte p/ marcar a vez ${formatCurrencyBRL(appointment.specialDateFee!)} = ${formatCurrencyBRL(appointment.price)}).`
-      : 'Pagamento pendente (a pagar na barbearia ou via Pix antes do horário).',
+      ? `Ainda não foi pago (Serviço ${formatCurrencyBRL(serviceValForMsg)} + Taxa à parte p/ marcar a vez ${formatCurrencyBRL(appointment.specialDateFee!)} = Total ${formatCurrencyBRL(appointment.price)}).`
+      : `Cliente ainda não realizou o pagamento — cobrar ${formatCurrencyBRL(appointment.price)} na barbearia ou via Pix antes do horário.`,
     isPaidDeclaration: false,
+    isPartialPaid: false,
     isVerifiedPaid: false,
     isVipFree: false,
   };
@@ -370,24 +409,47 @@ export function formatBarberWhatsAppMessage(appointment: WhatsAppAppointmentPayl
   const hasSpecialFee = Boolean(appointment.specialDateFee && appointment.specialDateFee > 0);
   const servicePriceVal =
     appointment.baseServicePrice ?? Math.max(0, appointment.price - (appointment.specialDateFee || 0));
-  const paymentSummary = getWhatsAppPaymentSummaryLines(appointment);
+  const p = getWhatsAppPaymentSummaryLines(appointment);
+
+  const paidAnswerText = p.isVipFree
+    ? 'SIM — Incluso no Plano VIP Ativo'
+    : p.isVerifiedPaid
+    ? `SIM — Pago e Conferido (${formatCurrencyBRL(p.paidAmount)})`
+    : p.isPaidDeclaration
+    ? p.isPartialPaid
+      ? `PARCIAL — Pagou ${formatCurrencyBRL(p.paidAmount)} via Pix (Falta ${formatCurrencyBRL(p.remainingAmount)})`
+      : `SIM — Já Pagou ${formatCurrencyBRL(p.paidAmount)} via Pix (Conferir Comprovante)`
+    : 'NÃO — Ainda Não Pagou';
+
+  const serviceBreakdownLines = hasSpecialFee
+    ? `• *Valor do Serviço*: ${appointment.coveredByVipPlan ? 'R$ 0,00 (Plano VIP)' : formatCurrencyBRL(servicePriceVal)}\n` +
+      `• *Taxa p/ Marcar a Vez (À Parte)*: + ${formatCurrencyBRL(appointment.specialDateFee!)} _(não desconta do serviço)_\n`
+    : '';
+
+  const paidValueDisplay = p.isVipFree ? 'Incluso no Plano VIP' : formatCurrencyBRL(p.paidAmount);
+  const remainingValueDisplay =
+    p.remainingAmount <= 0.01
+      ? 'R$ 0,00 (Quitado)'
+      : `*${formatCurrencyBRL(p.remainingAmount)}* _(cobrar na barbearia)_`;
 
   return (
-    `🚨 *NOVO AGENDAMENTO CONFIRMADO - BARBEARIA IMPERADOR* 👑\n\n` +
-    `💈 *Barbeiro Responsável*: ${appointment.barberName || 'NEM BARBEIRO'}\n` +
+    `🚨 *NOVO AGENDAMENTO - BARBEARIA IMPERADOR* 👑\n` +
+    `*${p.headlineStatus}*\n\n` +
+    `💈 *Barbeiro*: ${appointment.barberName || 'NEM BARBEIRO'}\n` +
     `👤 *Cliente*: ${appointment.clientName}\n` +
     `📱 *WhatsApp do Cliente*: ${appointment.clientPhone}\n` +
-    `✂️ *Serviço Escolhido*: ${appointment.serviceName}${hasSpecialFee ? ` (${formatCurrencyBRL(servicePriceVal)})` : ''}\n` +
-    (hasSpecialFee
-      ? `✨ *Taxa p/ Marcar a Vez (À Parte)*: + ${formatCurrencyBRL(appointment.specialDateFee!)} _(não desconta do serviço)_\n`
-      : '') +
-    `📅 *Data Agendada*: ${appointment.dateFormatted}\n` +
-    `⏰ *Horário*: ${appointment.time} _(Horário já reservado)_\n` +
-    `💰 *Valor Total*: ${formatCurrencyBRL(appointment.price)}\n` +
-    `💳 *Status do Pagamento*: *${paymentSummary.statusLabel}*\n` +
-    (paymentSummary.receiptLine ? `📎 *Comprovante / Obs*: ${paymentSummary.receiptLine}\n` : '') +
-    `🔖 *Código do Atendimento*: #${appointment.id}\n\n` +
-    `_Notificação instantânea · Barbearia IMPERADOR (@imperador.corte11)._`
+    `✂️ *Serviço*: ${appointment.serviceName}\n` +
+    `📅 *Data*: ${appointment.dateFormatted} às *${appointment.time}*\n\n` +
+    `💳 *INFORMAÇÕES DO PAGAMENTO*:\n` +
+    `• *Já Pagou?*: *${paidAnswerText}*\n` +
+    `• *Forma*: ${p.paymentMethodLabel}\n` +
+    serviceBreakdownLines +
+    `• *Valor Total*: ${formatCurrencyBRL(appointment.price)}\n` +
+    `• *Já Pago*: *${paidValueDisplay}*\n` +
+    `• *Falta Pagar*: ${remainingValueDisplay}\n` +
+    (p.receiptLine ? `📎 *Comprovante / Obs*: ${p.receiptLine}\n` : '') +
+    `\n🔖 *Código*: #${appointment.id}\n` +
+    `_Notificação automática · Barbearia IMPERADOR (@imperador.corte11)._`
   );
 }
 
@@ -405,4 +467,5 @@ export function formatBarberWhatsAppUrl(
   const msg = formatBarberWhatsAppMessage(appointment);
   return `https://wa.me/${fullPhone}?text=${encodeURIComponent(msg)}`;
 }
+
 
