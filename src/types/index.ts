@@ -268,6 +268,8 @@ export interface BarberNotification {
   dateFormatted: string;
   time: string;
   price: number;
+  clientPaymentChoice?: 'paid_with_receipt' | 'not_paid';
+  paymentSummary?: string;
   read: boolean;
   createdAt: string;
 }

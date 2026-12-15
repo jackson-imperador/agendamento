@@ -21,6 +21,7 @@ import {
   createAppointmentInCloud,
   updateAppointmentFieldsInCloud,
   createNotificationInCloud,
+  updateNotificationPaymentInCloud,
   markNotificationReadInCloud,
   createVipSubscriberInCloud,
   updateVipSubscriberInCloud,
@@ -30,6 +31,9 @@ import {
   upsertBlockedClientInCloud,
   removeBlockedClientInCloud,
   createClientPhotoInCloud,
+  adminResetClientPasswordInCloud,
+  fetchClientAppointmentsInCloud,
+  getClientPrimaryCloudId,
 } from './services/firestoreSync';
 import { Header } from './components/Header';
 import { BookingWizard } from './components/BookingWizard';
@@ -110,7 +114,12 @@ import {
   DEFAULT_SPECIALTY_CATEGORIES,
   INITIAL_BLOCKED_CLIENTS
 } from './data/barberData';
-import { DEFAULT_BASE_TIME_SLOTS, playNotificationChime, formatBarberWhatsAppUrl } from './utils/formatters';
+import {
+  DEFAULT_BASE_TIME_SLOTS,
+  playNotificationChime,
+  formatBarberWhatsAppUrl,
+  getWhatsAppPaymentSummaryLines
+} from './utils/formatters';
 import { DEFAULT_PIX_CONFIG, normalizePixConfig } from './utils/pix';
 import { findClientVipSubscription, isRegisteredClientMatch, phonesMatch, planIdToClientTier } from './utils/vipValidation';
 import {
@@ -196,6 +205,7 @@ export default function App() {
         (s) =>
           s.status === 'active' &&
           (phonesMatch(s.clientPhone, parsed.phone) ||
+            Boolean(s.clientEmail && parsed.email && s.clientEmail.trim().toLowerCase() === parsed.email.trim().toLowerCase()) ||
             s.clientName.trim().toLowerCase() === parsed.name.trim().toLowerCase())
       );
       return hasPaidVip ? parsed : { ...parsed, tier: 'Cliente Cadastrado' };
@@ -216,6 +226,7 @@ export default function App() {
           (s) =>
             s.status === 'active' &&
             (phonesMatch(s.clientPhone, u.phone) ||
+              Boolean(s.clientEmail && u.email && s.clientEmail.trim().toLowerCase() === u.email.trim().toLowerCase()) ||
               s.clientName.trim().toLowerCase() === u.name.trim().toLowerCase())
         );
         return hasPaidVip ? u : { ...u, tier: 'Cliente Cadastrado' };
@@ -925,19 +936,34 @@ export default function App() {
     return result;
   }, [cloudClientPhotos, galleryItems]);
 
+  const resolveActiveClientCloudId = (client?: ClientUser | null): string | undefined => {
+    if (!client) return undefined;
+    if (auth.currentUser?.emailVerified && client.id === auth.currentUser.uid) {
+      return auth.currentUser.uid;
+    }
+    return getClientPrimaryCloudId(client);
+  };
+
   const handleRegisterOrLoginClient = (user: ClientUser) => {
+    const cleanEmail = (user.email || '').trim().toLowerCase();
     const hasPaidVip = vipSubscribers.some(
       (s) =>
         s.status === 'active' &&
         (phonesMatch(s.clientPhone, user.phone) ||
+          Boolean(s.clientEmail && cleanEmail && s.clientEmail.trim().toLowerCase() === cleanEmail) ||
           s.clientName.trim().toLowerCase() === user.name.trim().toLowerCase())
     );
-    const normalizedUser: ClientUser = hasPaidVip
-      ? user
-      : { ...user, tier: 'Cliente Cadastrado' };
+    const resolvedId =
+      auth.currentUser?.emailVerified && user.id === auth.currentUser.uid
+        ? user.id
+        : getClientPrimaryCloudId(user);
+    const normalizedUser: ClientUser = {
+      ...user,
+      id: resolvedId,
+      tier: hasPaidVip ? user.tier : 'Cliente Cadastrado',
+    };
     setCurrentUser(normalizedUser);
     setRegisteredClients((prev) => {
-      const cleanEmail = (normalizedUser.email || '').trim().toLowerCase();
       const matchesUser = (c: ClientUser) =>
         c.id === normalizedUser.id ||
         phonesMatch(c.phone, normalizedUser.phone) ||
@@ -950,11 +976,102 @@ export default function App() {
       }
       return [normalizedUser, ...prev];
     });
-    if (auth.currentUser?.emailVerified) {
-      upsertClientProfileInCloud(normalizedUser, barbersRef.current).catch((err) =>
-        console.warn('Erro ao sincronizar perfil do cliente:', err)
-      );
+
+    upsertClientProfileInCloud(normalizedUser, barbersRef.current).catch((err) =>
+      console.warn('Erro ao sincronizar perfil do cliente:', err)
+    );
+
+    fetchClientAppointmentsInCloud(resolvedId)
+      .then((cloudAppts) => {
+        if (!cloudAppts || cloudAppts.length === 0) return;
+        setAppointments((prev) => {
+          const map = new Map<string, Appointment>();
+          for (const a of prev) map.set(a.id, a);
+          for (const a of cloudAppts) map.set(a.id, a);
+          return Array.from(map.values()).sort((a, b) =>
+            (b.createdAt || '').localeCompare(a.createdAt || '')
+          );
+        });
+      })
+      .catch(() => {});
+  };
+
+  const handleAdminUpdateClientPassword = async (
+    target: { id?: string; name: string; phone: string; email?: string },
+    newPassword: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const trimmed = newPassword.trim();
+    if (trimmed.length < 4) {
+      return { ok: false, error: 'A nova senha deve ter pelo menos 4 caracteres.' };
     }
+    const cleanEmail = (target.email || '').trim().toLowerCase();
+    const existing = registeredClientsRef.current.find(
+      (c) =>
+        (target.id && c.id === target.id) ||
+        (target.phone && phonesMatch(c.phone, target.phone)) ||
+        Boolean(cleanEmail && c.email && c.email.trim().toLowerCase() === cleanEmail) ||
+        c.name.trim().toLowerCase() === target.name.trim().toLowerCase()
+    );
+    const resolvedId = getClientPrimaryCloudId({
+      id: existing?.id || target.id,
+      phone: target.phone || existing?.phone,
+      email: cleanEmail || existing?.email,
+      name: target.name || existing?.name,
+    });
+    const baseRecord: ClientUser = existing
+      ? {
+          ...existing,
+          name: target.name || existing.name,
+          phone: target.phone || existing.phone,
+          email: cleanEmail || existing.email,
+          password: trimmed,
+        }
+      : {
+          id: resolvedId,
+          name: target.name || 'Cliente',
+          email: cleanEmail,
+          phone: target.phone || '',
+          password: trimmed,
+          memberCode: `IMP-${Math.floor(1000 + Math.random() * 9000)}`,
+          tier: 'Cliente Cadastrado',
+          points: 0,
+          joinedDate: new Intl.DateTimeFormat('pt-BR', {
+            month: 'long',
+            year: 'numeric',
+          }).format(new Date()),
+        };
+
+    setRegisteredClients((prev) => {
+      const matches = (c: ClientUser) =>
+        c.id === baseRecord.id ||
+        c.id === resolvedId ||
+        (baseRecord.phone && phonesMatch(c.phone, baseRecord.phone)) ||
+        Boolean(baseRecord.email && c.email && c.email.trim().toLowerCase() === baseRecord.email.trim().toLowerCase());
+      if (prev.some(matches)) {
+        return prev.map((c) => (matches(c) ? { ...c, ...baseRecord, password: trimmed } : c));
+      }
+      return [{ ...baseRecord, id: resolvedId }, ...prev];
+    });
+
+    const curr = currentUserRef.current;
+    if (
+      curr &&
+      (curr.id === baseRecord.id ||
+        curr.id === resolvedId ||
+        (baseRecord.phone && phonesMatch(curr.phone, baseRecord.phone)) ||
+        Boolean(baseRecord.email && curr.email && curr.email.trim().toLowerCase() === baseRecord.email.trim().toLowerCase()))
+    ) {
+      setCurrentUser((prev) => (prev ? { ...prev, password: trimmed } : prev));
+    }
+
+    const cloudRes = await adminResetClientPasswordInCloud(baseRecord, trimmed, barbersRef.current);
+    if (!cloudRes.ok) {
+      return {
+        ok: true,
+        error: `Senha salva localmente; nuvem avisou: ${cloudRes.error || 'verifique a conexão Google do ADM.'}`,
+      };
+    }
+    return { ok: true };
   };
 
   const handleLogoutClient = () => {
@@ -974,12 +1091,15 @@ export default function App() {
       handleOpenAuthModal('client-register', 'booking');
       return;
     }
+    const resolvedClientId = resolveActiveClientCloudId(currentUser) || getClientPrimaryCloudId(currentUser);
+    const normalizedClient: ClientUser = { ...currentUser, id: resolvedClientId };
     const slotKey = makeBookedSlotKey(appt.barberId, appt.date, appt.time);
     setAppointments((prev) => [appt, ...prev]);
     setCloudBookedSlotKeys((prev) => (prev.includes(slotKey) ? prev : [...prev, slotKey]));
     setConfirmedAppointment(appt);
 
     // Create live call notification for the designated master barber
+    const paymentSummary = getWhatsAppPaymentSummaryLines(appt);
     const newNotif: BarberNotification = {
       id: `notif-${Date.now()}`,
       barberId: appt.barberId,
@@ -991,6 +1111,8 @@ export default function App() {
       dateFormatted: appt.dateFormatted,
       time: appt.time,
       price: appt.price,
+      clientPaymentChoice: appt.clientPaymentChoice,
+      paymentSummary: paymentSummary.statusLabel,
       read: false,
       createdAt: new Date().toISOString()
     };
@@ -1001,48 +1123,46 @@ export default function App() {
     // Play real audio chime so the chosen professional/system receives the alert with sound
     playNotificationChime();
 
-    // Auto-dismiss floating toast after 10 seconds
+    // Auto-dismiss floating toast after 12 seconds
     setTimeout(() => {
       setLiveCallToast((curr) => (curr?.id === newNotif.id ? null : curr));
-    }, 10000);
+    }, 12000);
 
     // Accrue loyalty points to client user and sync with registeredClients list
     const earnedPoints = Math.round(appt.price);
-    if (currentUser) {
-      setCurrentUser((prev) =>
-        prev
-          ? {
-              ...prev,
-              points: prev.points + earnedPoints
-            }
-          : prev
-      );
-      setRegisteredClients((prev) =>
-        prev.map((c) =>
-          c.id === currentUser.id ||
-          phonesMatch(c.phone, currentUser.phone) ||
-          c.name.trim().toLowerCase() === currentUser.name.trim().toLowerCase()
-            ? { ...c, points: (c.points || 0) + earnedPoints }
-            : c
-        )
-      );
-    }
+    setCurrentUser((prev) =>
+      prev
+        ? {
+            ...prev,
+            id: resolvedClientId,
+            points: prev.points + earnedPoints
+          }
+        : prev
+    );
+    setRegisteredClients((prev) =>
+      prev.map((c) =>
+        c.id === resolvedClientId ||
+        c.id === currentUser.id ||
+        phonesMatch(c.phone, currentUser.phone) ||
+        c.name.trim().toLowerCase() === currentUser.name.trim().toLowerCase()
+          ? { ...c, points: (c.points || 0) + earnedPoints }
+          : c
+      )
+    );
 
-    if (auth.currentUser?.emailVerified) {
-      createAppointmentInCloud(appt, barbersRef.current).catch((err) =>
-        console.warn('Erro ao salvar agendamento na nuvem:', err)
+    createAppointmentInCloud(appt, barbersRef.current, normalizedClient).catch((err) =>
+      console.warn('Erro ao salvar agendamento na nuvem:', err)
+    );
+    createNotificationInCloud(newNotif, barbersRef.current, resolvedClientId).catch((err) =>
+      console.warn('Erro ao enviar chamada na nuvem:', err)
+    );
+    updateBookedSlotInCloud(slotKey, 'add').catch((err) =>
+      console.warn('Erro ao travar horário na nuvem:', err)
+    );
+    if (earnedPoints > 0) {
+      incrementClientPointsInCloud(resolvedClientId, earnedPoints).catch((err) =>
+        console.warn('Erro ao somar pontos na nuvem:', err)
       );
-      createNotificationInCloud(newNotif, barbersRef.current).catch((err) =>
-        console.warn('Erro ao enviar chamada na nuvem:', err)
-      );
-      updateBookedSlotInCloud(slotKey, 'add').catch((err) =>
-        console.warn('Erro ao travar horário na nuvem:', err)
-      );
-      if (currentUser?.id && earnedPoints > 0) {
-        incrementClientPointsInCloud(currentUser.id, earnedPoints).catch((err) =>
-          console.warn('Erro ao somar pontos na nuvem:', err)
-        );
-      }
     }
   };
 
@@ -1138,25 +1258,23 @@ export default function App() {
 
   const handleCancelAppointment = (id: string) => {
     const target = appointmentsRef.current.find((a) => a.id === id);
+    const clientOwnerId = resolveActiveClientCloudId(currentUserRef.current);
     setAppointments((prev) =>
       prev.map((a) => (a.id === id ? { ...a, status: 'cancelled' } : a))
     );
     if (target) {
       const slotKey = makeBookedSlotKey(target.barberId, target.date, target.time);
       setCloudBookedSlotKeys((prev) => prev.filter((k) => k !== slotKey));
-      if (auth.currentUser?.emailVerified) {
-        updateBookedSlotInCloud(slotKey, 'remove').catch(() => {});
-      }
+      updateBookedSlotInCloud(slotKey, 'remove').catch(() => {});
     }
-    if (auth.currentUser?.emailVerified) {
-      updateAppointmentFieldsInCloud(id, { status: 'cancelled' }).catch((err) =>
-        console.warn('Erro ao cancelar na nuvem:', err)
-      );
-    }
+    updateAppointmentFieldsInCloud(id, { status: 'cancelled' }, clientOwnerId).catch((err) =>
+      console.warn('Erro ao cancelar na nuvem:', err)
+    );
   };
 
   const handleRateAppointment = (appointmentId: string, rating: number, review: string) => {
     const reviewedAt = new Date().toISOString();
+    const clientOwnerId = resolveActiveClientCloudId(currentUserRef.current);
     setAppointments((prev) =>
       prev.map((a) =>
         a.id === appointmentId
@@ -1169,13 +1287,15 @@ export default function App() {
           : a
       )
     );
-    if (auth.currentUser?.emailVerified) {
-      updateAppointmentFieldsInCloud(appointmentId, {
+    updateAppointmentFieldsInCloud(
+      appointmentId,
+      {
         clientRating: rating,
         clientReview: review,
         reviewedAt,
-      }).catch((err) => console.warn('Erro ao salvar avaliação na nuvem:', err));
-    }
+      },
+      clientOwnerId
+    ).catch((err) => console.warn('Erro ao salvar avaliação na nuvem:', err));
   };
 
   const handleRebookAppointment = (pastAppt: Appointment) => {
@@ -1239,13 +1359,12 @@ export default function App() {
       paymentMethod: sub.paymentMethod || 'pix',
       ...sub
     };
+    const resolvedClientId = resolveActiveClientCloudId(currentUser);
     setVipSubscribers([created, ...filtered]);
     setCurrentUser((prev) => (prev ? { ...prev, tier: planIdToClientTier(created.planId) } : prev));
-    if (auth.currentUser?.emailVerified) {
-      createVipSubscriberInCloud(created, barbersRef.current, currentUser.id).catch((err) =>
-        console.warn('Erro ao salvar assinatura VIP na nuvem:', err)
-      );
-    }
+    createVipSubscriberInCloud(created, barbersRef.current, resolvedClientId).catch((err) =>
+      console.warn('Erro ao salvar assinatura VIP na nuvem:', err)
+    );
     return true;
   };
 
@@ -1632,6 +1751,155 @@ export default function App() {
     }
   };
 
+  const renderLiveCallToast = () => (
+    <AnimatePresence>
+      {liveCallToast && (
+        <motion.div
+          initial={{ opacity: 0, y: 50, scale: 0.95 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, y: 20, scale: 0.95 }}
+          transition={{ duration: 0.25 }}
+          className="fixed bottom-20 md:bottom-6 left-3 right-3 sm:left-auto sm:right-6 z-50 sm:max-w-sm sm:w-full bg-[#121f15] border border-[#25D366]/50 rounded-2xl p-4 shadow-[0_20px_50px_rgba(0,0,0,0.85)] backdrop-blur-md"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-[#25D366]/20 border border-[#25D366]/40 flex items-center justify-center text-[#25D366] shrink-0 animate-bounce">
+                <PhoneCall className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="flex items-center gap-1.5">
+                  <span className="relative flex h-2 w-2">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#25D366] opacity-75"></span>
+                    <span className="relative inline-flex rounded-full h-2 w-2 bg-[#25D366]"></span>
+                  </span>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-[#86efac]">
+                    Nova Chamada de Horário!
+                  </span>
+                </div>
+                <h4 className="text-sm font-black text-[#F3F4F6] leading-tight">
+                  {liveCallToast.clientName}
+                </h4>
+                <p className="text-xs text-[#A7F3D0]/80">
+                  {liveCallToast.serviceName} · {liveCallToast.dateFormatted} às {liveCallToast.time}
+                </p>
+                {liveCallToast.paymentSummary && (
+                  <span className="text-[10px] font-bold text-[#FBBF24] block mt-0.5">
+                    {liveCallToast.paymentSummary}
+                  </span>
+                )}
+                {(() => {
+                  const targetBarber = barbers.find((b) => b.id === liveCallToast.barberId);
+                  return targetBarber ? (
+                    <span className="text-[10px] text-[#25D366] font-mono font-bold block mt-0.5">
+                      Profissional: {targetBarber.name} ({targetBarber.phone || '(21) 97425-6339'})
+                    </span>
+                  ) : null;
+                })()}
+              </div>
+            </div>
+            <button
+              onClick={() => setLiveCallToast(null)}
+              className="text-[#A7F3D0]/60 hover:text-[#F3F4F6] p-1 rounded-md"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="mt-3 pt-2.5 border-t border-white/[0.08] flex flex-col gap-2">
+            {(() => {
+              const targetBarber = barbers.find((b) => b.id === liveCallToast.barberId) || loggedBarber;
+              const targetPhone =
+                userRole === 'admin' || userRole === 'barber'
+                  ? liveCallToast.clientPhone || targetBarber?.phone || atelierConfig.mainWhatsApp || '(21) 97425-6339'
+                  : targetBarber?.phone || atelierConfig.mainWhatsApp || '(21) 97425-6339';
+              const matchingToastAppt = appointments.find((a) => a.id === liveCallToast.appointmentId);
+              const whatsappUrl =
+                userRole === 'admin' || userRole === 'barber'
+                  ? `https://wa.me/${(() => {
+                      const d = (liveCallToast.clientPhone || '').replace(/\D/g, '');
+                      return d.length <= 11 ? `55${d}` : d;
+                    })()}?text=${encodeURIComponent(
+                      `Olá ${liveCallToast.clientName}! Recebemos seu agendamento na Barbearia IMPERADOR (${liveCallToast.serviceName}) para ${liveCallToast.dateFormatted} às ${liveCallToast.time}. Qualquer dúvida estamos à disposição!`
+                    )}`
+                  : formatBarberWhatsAppUrl(targetPhone, {
+                      ...liveCallToast,
+                      ...(matchingToastAppt
+                        ? {
+                            paymentMethod: matchingToastAppt.paymentMethod,
+                            paymentType: matchingToastAppt.paymentType,
+                            pixAmount: matchingToastAppt.pixAmount,
+                            pixStatus: matchingToastAppt.pixStatus,
+                            paymentStatus: matchingToastAppt.paymentStatus,
+                            clientPaymentChoice: matchingToastAppt.clientPaymentChoice,
+                            coveredByVipPlan: matchingToastAppt.coveredByVipPlan,
+                            specialDateFee: matchingToastAppt.specialDateFee,
+                            baseServicePrice: matchingToastAppt.baseServicePrice,
+                          }
+                        : {}),
+                      barberName: targetBarber?.name || 'Barbeiro Designado'
+                    });
+              return (
+                <a
+                  href={whatsappUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full py-2 px-3 bg-[#25D366] hover:bg-[#20ba59] active:scale-[0.98] text-[#0C0D0E] font-black text-xs uppercase tracking-wider rounded-lg text-center transition-all shadow-md flex items-center justify-center gap-1.5"
+                >
+                  <MessageCircle className="w-3.5 h-3.5 fill-current" />
+                  <span>
+                    {userRole === 'admin' || userRole === 'barber'
+                      ? `Responder ${liveCallToast.clientName.split(' ')[0]} no WhatsApp`
+                      : `Confirmar no WhatsApp de ${targetBarber?.name?.split(' ')[0] || 'Barbeiro'}`}
+                  </span>
+                </a>
+              );
+            })()}
+
+            <div className="flex items-center gap-2">
+              {userRole === 'client' ? (
+                <button
+                  onClick={() => {
+                    setLiveCallToast(null);
+                    if (loggedBarber && loggedBarber.id === liveCallToast.barberId) {
+                      setUserRole('barber');
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    } else {
+                      handleOpenAuthModal('barber-login');
+                    }
+                  }}
+                  className="flex-1 py-1.5 px-3 bg-[#1D2125] hover:bg-[#25282c] text-[#F3F4F6] font-bold text-[11px] rounded-lg text-center transition-colors border border-white/10 flex items-center justify-center gap-1.5"
+                >
+                  <Scissors className="w-3 h-3 text-[#F59E0B]" />
+                  <span>Área do Barbeiro (Requer PIN)</span>
+                </button>
+              ) : (
+                <button
+                  onClick={() => {
+                    const updated = notifications.map((n) =>
+                      n.id === liveCallToast.id ? { ...n, read: true } : n
+                    );
+                    handleSyncNotificationsChange(updated);
+                    setLiveCallToast(null);
+                  }}
+                  className="flex-1 py-1.5 px-3 bg-[#1D2125] hover:bg-[#25282c] text-[#86efac] font-bold text-[11px] rounded-lg text-center transition-colors border border-[#25D366]/30 flex items-center justify-center gap-1.5"
+                >
+                  <Check className="w-3 h-3" />
+                  <span>Marcar como Lida</span>
+                </button>
+              )}
+              <button
+                onClick={() => setLiveCallToast(null)}
+                className="py-1.5 px-3 bg-[#121314] hover:bg-[#181a1c] text-[#9CA3AF] text-[11px] rounded-lg transition-colors border border-white/10"
+              >
+                Fechar
+              </button>
+            </div>
+          </div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+
   // =========================================================================
   // ROLE 1: DEDICATED ADMIN PORTAL (VERIFIED OWNER FIREBASE AUTH ONLY)
   // =========================================================================
@@ -1666,6 +1934,8 @@ export default function App() {
           appointments={appointments}
           onCancelAppointment={handleCancelAppointment}
           onUpdateAppointments={handleSyncAppointmentsChange}
+          notifications={notifications}
+          onUpdateNotifications={handleSyncNotificationsChange}
           rewards={rewards}
           onUpdateRewards={handleAdminUpdateRewards}
           vipConfig={vipConfig}
@@ -1681,6 +1951,7 @@ export default function App() {
           vipSubscribers={vipSubscribers}
           onUpdateVipSubscribers={handleSyncVipSubscribersChange}
           registeredClients={registeredClients}
+          onUpdateClientPassword={handleAdminUpdateClientPassword}
           onSendClientPhoto={handleSendClientPhoto}
           onOpenSharePhones={() => setIsShareModalOpen(true)}
           isCloudAdminConnected={Boolean(
@@ -1690,6 +1961,7 @@ export default function App() {
           cloudSyncError={cloudSyncError}
           onForceSyncAllToCloud={handleForceSyncAllToCloud}
         />
+        {renderLiveCallToast()}
         {isShareModalOpen && (
           <SharePhonesModal
             isOpen={isShareModalOpen}
@@ -1732,7 +2004,9 @@ export default function App() {
           onAddGalleryItem={handleAddGalleryItem}
           onSendClientPhoto={handleSendClientPhoto}
           onOpenShareModal={() => setIsShareModalOpen(true)}
+          isCloudConnected={Boolean(firebaseUser?.emailVerified)}
         />
+        {renderLiveCallToast()}
         {isShareModalOpen && (
           <SharePhonesModal
             isOpen={isShareModalOpen}
@@ -1749,6 +2023,7 @@ export default function App() {
         (s) =>
           s.status === 'active' &&
           (phonesMatch(s.clientPhone, currentUser.phone) ||
+            Boolean(s.clientEmail && currentUser.email && s.clientEmail.trim().toLowerCase() === currentUser.email.trim().toLowerCase()) ||
             s.clientName.trim().toLowerCase() === currentUser.name.trim().toLowerCase())
       ) || null
     : null;
@@ -1914,6 +2189,7 @@ export default function App() {
                         blockedClients={blockedClients}
                         vipSubscribers={vipSubscribers}
                         vipConfig={vipConfig}
+                        shopWhatsApp={atelierConfig.mainWhatsApp || atelierConfig.phone}
                       />
                     </div>
                   )}
@@ -2236,6 +2512,7 @@ export default function App() {
                       blockedClients={blockedClients}
                       vipSubscribers={vipSubscribers}
                       vipConfig={vipConfig}
+                      shopWhatsApp={atelierConfig.mainWhatsApp || atelierConfig.phone}
                     />
                   )}
 
@@ -2353,6 +2630,7 @@ export default function App() {
           pixConfig={pixConfig}
           atelierConfig={atelierConfig}
           onPaymentDecision={(appId, decision, details) => {
+            const clientOwnerId = resolveActiveClientCloudId(currentUserRef.current);
             const patch: Partial<Appointment> = {
               clientPaymentChoice: decision,
               ...(details
@@ -2363,19 +2641,51 @@ export default function App() {
                   }
                 : {}),
             };
+            const targetAppt = appointmentsRef.current.find((a) => a.id === appId) || confirmedAppointment;
+            const summaryLabel = targetAppt
+              ? getWhatsAppPaymentSummaryLines({ ...targetAppt, ...patch }).statusLabel
+              : decision === 'paid_with_receipt'
+              ? '✅ SERVIÇO PAGO VIA PIX'
+              : '⏳ SERVIÇO AINDA NÃO PAGO';
+
             setAppointments((prev) =>
               prev.map((a) => (a.id === appId ? { ...a, ...patch } : a))
             );
             setConfirmedAppointment((prev) =>
               prev && prev.id === appId ? { ...prev, ...patch } : prev
             );
-            if (auth.currentUser?.emailVerified) {
-              updateAppointmentFieldsInCloud(appId, patch).catch((err) =>
-                console.warn('Erro ao salvar escolha de pagamento na nuvem:', err)
-              );
+            setNotifications((prev) =>
+              prev.map((n) =>
+                n.appointmentId === appId
+                  ? { ...n, clientPaymentChoice: decision, paymentSummary: summaryLabel }
+                  : n
+              )
+            );
+            updateAppointmentFieldsInCloud(appId, patch, clientOwnerId).catch((err) =>
+              console.warn('Erro ao salvar escolha de pagamento na nuvem:', err)
+            );
+            const matchingNotif = notificationsRef.current.find((n) => n.appointmentId === appId);
+            if (matchingNotif) {
+              updateNotificationPaymentInCloud(
+                matchingNotif.id,
+                { clientPaymentChoice: decision, paymentSummary: summaryLabel },
+                clientOwnerId
+              ).catch(() => {});
             }
           }}
           onPixPaymentConfirmed={(appId, type, amount) => {
+            const clientOwnerId = resolveActiveClientCloudId(currentUserRef.current);
+            const targetAppt = appointmentsRef.current.find((a) => a.id === appId) || confirmedAppointment;
+            const summaryLabel = targetAppt
+              ? getWhatsAppPaymentSummaryLines({
+                  ...targetAppt,
+                  paymentMethod: 'pix',
+                  paymentType: type,
+                  pixAmount: amount,
+                  clientPaymentChoice: 'paid_with_receipt',
+                }).statusLabel
+              : '✅ SERVIÇO PAGO VIA PIX';
+
             setAppointments((prev) =>
               prev.map((a) =>
                 a.id === appId
@@ -2402,14 +2712,31 @@ export default function App() {
                   }
                 : prev
             );
-            if (auth.currentUser?.emailVerified) {
-              updateAppointmentFieldsInCloud(appId, {
+            setNotifications((prev) =>
+              prev.map((n) =>
+                n.appointmentId === appId
+                  ? { ...n, clientPaymentChoice: 'paid_with_receipt', paymentSummary: summaryLabel }
+                  : n
+              )
+            );
+            updateAppointmentFieldsInCloud(
+              appId,
+              {
                 paymentMethod: 'pix',
                 paymentType: type,
                 pixAmount: amount,
                 clientPaymentChoice: 'paid_with_receipt',
                 pixStatus: 'pending',
-              }).catch((err) => console.warn('Erro ao salvar Pix na nuvem:', err));
+              },
+              clientOwnerId
+            ).catch((err) => console.warn('Erro ao salvar Pix na nuvem:', err));
+            const matchingNotif = notificationsRef.current.find((n) => n.appointmentId === appId);
+            if (matchingNotif) {
+              updateNotificationPaymentInCloud(
+                matchingNotif.id,
+                { clientPaymentChoice: 'paid_with_receipt', paymentSummary: summaryLabel },
+                clientOwnerId
+              ).catch(() => {});
             }
           }}
           onClose={() => setConfirmedAppointment(null)}
@@ -2422,116 +2749,7 @@ export default function App() {
       )}
 
       {/* Floating Real-Time Call Notification Toast for Collaborators / Master */}
-      <AnimatePresence>
-        {liveCallToast && (
-          <motion.div
-            initial={{ opacity: 0, y: 50, scale: 0.95 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 20, scale: 0.95 }}
-            transition={{ duration: 0.25 }}
-            className="fixed bottom-20 md:bottom-6 left-3 right-3 sm:left-auto sm:right-6 z-50 sm:max-w-sm sm:w-full bg-[#121f15] border border-[#25D366]/50 rounded-2xl p-4 shadow-[0_20px_50px_rgba(0,0,0,0.85)] backdrop-blur-md"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-[#25D366]/20 border border-[#25D366]/40 flex items-center justify-center text-[#25D366] shrink-0 animate-bounce">
-                  <PhoneCall className="w-5 h-5" />
-                </div>
-                <div>
-                  <div className="flex items-center gap-1.5">
-                    <span className="relative flex h-2 w-2">
-                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#25D366] opacity-75"></span>
-                      <span className="relative inline-flex rounded-full h-2 w-2 bg-[#25D366]"></span>
-                    </span>
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-[#86efac]">
-                      Nova Chamada de Horário!
-                    </span>
-                  </div>
-                  <h4 className="text-sm font-black text-[#F3F4F6] leading-tight">
-                    {liveCallToast.clientName}
-                  </h4>
-                  <p className="text-xs text-[#A7F3D0]/80">
-                    {liveCallToast.serviceName} · {liveCallToast.dateFormatted} às {liveCallToast.time}
-                  </p>
-                  {(() => {
-                    const targetBarber = barbers.find((b) => b.id === liveCallToast.barberId);
-                    return targetBarber ? (
-                      <span className="text-[10px] text-[#25D366] font-mono font-bold block mt-0.5">
-                        WhatsApp Cadastrado: {targetBarber.phone || '(21) 97425-6339'}
-                      </span>
-                    ) : null;
-                  })()}
-                </div>
-              </div>
-              <button
-                onClick={() => setLiveCallToast(null)}
-                className="text-[#A7F3D0]/60 hover:text-[#F3F4F6] p-1 rounded-md"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="mt-3 pt-2.5 border-t border-white/[0.08] flex flex-col gap-2">
-              {(() => {
-                const targetBarber = barbers.find((b) => b.id === liveCallToast.barberId) || loggedBarber;
-                const targetPhone = targetBarber?.phone || atelierConfig.mainWhatsApp || '(21) 97425-6339';
-                const matchingToastAppt = appointments.find((a) => a.id === liveCallToast.appointmentId);
-                const whatsappUrl = formatBarberWhatsAppUrl(targetPhone, {
-                  ...liveCallToast,
-                  ...(matchingToastAppt
-                    ? {
-                        paymentMethod: matchingToastAppt.paymentMethod,
-                        paymentType: matchingToastAppt.paymentType,
-                        pixAmount: matchingToastAppt.pixAmount,
-                        pixStatus: matchingToastAppt.pixStatus,
-                        paymentStatus: matchingToastAppt.paymentStatus,
-                        clientPaymentChoice: matchingToastAppt.clientPaymentChoice,
-                        coveredByVipPlan: matchingToastAppt.coveredByVipPlan,
-                        specialDateFee: matchingToastAppt.specialDateFee,
-                        baseServicePrice: matchingToastAppt.baseServicePrice,
-                      }
-                    : {}),
-                  barberName: targetBarber?.name || 'Barbeiro Designado'
-                });
-                return (
-                  <a
-                    href={whatsappUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="w-full py-2 px-3 bg-[#25D366] hover:bg-[#20ba59] active:scale-[0.98] text-[#0C0D0E] font-black text-xs uppercase tracking-wider rounded-lg text-center transition-all shadow-md flex items-center justify-center gap-1.5"
-                  >
-                    <MessageCircle className="w-3.5 h-3.5 fill-current" />
-                    <span>Disparar Alerta no WhatsApp de {targetBarber?.name?.split(' ')[0] || 'Barbeiro'}</span>
-                  </a>
-                );
-              })()}
-
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => {
-                    setLiveCallToast(null);
-                    if (loggedBarber && loggedBarber.id === liveCallToast.barberId) {
-                      setUserRole('barber');
-                      window.scrollTo({ top: 0, behavior: 'smooth' });
-                    } else {
-                      handleOpenAuthModal('barber-login');
-                    }
-                  }}
-                  className="flex-1 py-1.5 px-3 bg-[#1D2125] hover:bg-[#25282c] text-[#F3F4F6] font-bold text-[11px] rounded-lg text-center transition-colors border border-white/10 flex items-center justify-center gap-1.5"
-                >
-                  <Scissors className="w-3 h-3 text-[#F59E0B]" />
-                  <span>Área do Barbeiro (Requer PIN)</span>
-                </button>
-                <button
-                  onClick={() => setLiveCallToast(null)}
-                  className="py-1.5 px-3 bg-[#121314] hover:bg-[#181a1c] text-[#9CA3AF] text-[11px] rounded-lg transition-colors border border-white/10"
-                >
-                  Fechar
-                </button>
-              </div>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {renderLiveCallToast()}
 
       {/* Authentication Modal (Client Affiliation, Master Barber Portal & Admin Access) */}
       <AuthModal
@@ -2580,6 +2798,7 @@ export default function App() {
         barbers={barbers}
         registeredClients={registeredClients}
         contextHint={authContextHint}
+        shopWhatsApp={atelierConfig.mainWhatsApp || atelierConfig.phone}
       />
 
       {/* Atelier Footer (hidden during booking review/selection steps > 1 or confirmation) */}

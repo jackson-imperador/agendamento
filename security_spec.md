@@ -1,12 +1,12 @@
 # Security Specification — Barbearia IMPERADOR
 
 ## 1. Data Invariants
-1. **Strict Identity Ownership**: Clients may only create and read their own `/clients/{uid}`, `/appointments/{id}`, `/vip_subscribers/{id}`, and `/notifications/{id}` records unless the requester is the verified bootstrapped owner (`jackson.tcrx@gmail.com`) or an authorized staff email explicitly included in `staffEmails`.
+1. **Strict Identity Ownership**: Verified Google Admin/Staff emails (`jackson.tcrx@gmail.com` or `staffEmails`) may list/manage salon records. Clients using phone/email accounts receive deterministic IDs (`cli_p_<digits>` / `cli_e_<hash>`) and may only create/update their own `/clients/{clientId}` (preserving non-empty passwords unless reset by Admin) and read/create their own `/clients/{clientId}/my_appointments/{id}` records. Blanket `list` on `/clients`, `/appointments`, `/notifications`, `/vip_subscribers`, and `/client_lookups` remains denied for non-staff callers.
 2. **No Self-Assigned VIP or Free Points**: During `/clients/{uid}` creation, non-admin callers MUST start with `tier == 'Cliente Cadastrado'` and `points == 0`. Self-updates cannot alter `tier` or `ownerUid`.
 3. **Immutable Audit & Ownership Fields**: `ownerUid` and `serverCreatedAt` are strictly immutable after creation across all entities.
 4. **Terminal State Locking**: Cancelled appointments (`status == 'cancelled'`) cannot be reopened or modified by non-admin clients.
 5. **Bounded Arrays & Strict String Sizes**: Every string property enforces an explicit `.size()` ceiling, `resultPhotos` is capped at 6 compressed items, `staffEmails` is capped at 25 emails, and `bookedSlotKeys` is capped at 1000 keys.
-6. **Public Non-PII Isolation**: `/public_storefront/{docId}` only permits `get` on `'catalog'`, `'services'`, `'gallery'`, `'courses'`, `'pix'`, and `'schedule'` (zero `list`, zero client emails/phones/PINs).
+6. **Public Non-PII Isolation**: `/public_storefront/{docId}` only permits `get` on `'catalog'`, `'services'`, `'gallery'`, `'courses'`, `'pix'`, and `'schedule'` (zero `list`, zero client emails/phones/PINs). Schedule slot locks accept at most +1 key per update without altering catalog data.
 7. **Server Timestamps**: `serverCreatedAt` and `serverUpdatedAt` must strictly equal `request.time`.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads (Expected: PERMISSION_DENIED)

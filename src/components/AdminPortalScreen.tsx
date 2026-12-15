@@ -45,10 +45,11 @@ import {
   ChevronRight,
   Flame,
   Star,
-  X
+  X,
+  Bell
 } from 'lucide-react';
-import { Service, Barber, AtelierConfig, BlockedSlot, Appointment, SlotAvailability, Course, GalleryItem, Reward, VipClubConfig, VipSubscriptionPlan, VipSubscriber, SpecialtyCategory, PixConfig, BlockedClient, ClientUser } from '../types';
-import { formatCurrencyBRL, generateDatesList, computeSlotAvailability } from '../utils/formatters';
+import { Service, Barber, AtelierConfig, BlockedSlot, Appointment, SlotAvailability, Course, GalleryItem, Reward, VipClubConfig, VipSubscriptionPlan, VipSubscriber, SpecialtyCategory, PixConfig, BlockedClient, ClientUser, BarberNotification } from '../types';
+import { formatCurrencyBRL, generateDatesList, computeSlotAvailability, playNotificationChime } from '../utils/formatters';
 import { MetricsScreen } from './MetricsScreen';
 import { ClientsTab } from './ClientsTab';
 import { ImageFitControl } from './ImageFitControl';
@@ -80,6 +81,8 @@ interface AdminPortalScreenProps {
   appointments: Appointment[];
   onCancelAppointment: (id: string) => void;
   onUpdateAppointments: (appointments: Appointment[]) => void;
+  notifications?: BarberNotification[];
+  onUpdateNotifications?: (notifications: BarberNotification[]) => void;
   rewards: Reward[];
   onUpdateRewards: (rewards: Reward[]) => void;
   vipConfig: VipClubConfig;
@@ -95,6 +98,10 @@ interface AdminPortalScreenProps {
   vipSubscribers?: VipSubscriber[];
   onUpdateVipSubscribers?: (subs: VipSubscriber[]) => void;
   registeredClients?: ClientUser[];
+  onUpdateClientPassword?: (
+    client: { id?: string; name: string; phone: string; email?: string },
+    newPassword: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
   onSendClientPhoto?: (photo: {
     id: string;
     ownerUid: string;
@@ -159,6 +166,8 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
   appointments,
   onCancelAppointment,
   onUpdateAppointments,
+  notifications = [],
+  onUpdateNotifications,
   rewards,
   onUpdateRewards,
   vipConfig,
@@ -174,6 +183,7 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
   vipSubscribers = INITIAL_VIP_SUBSCRIBERS,
   onUpdateVipSubscribers,
   registeredClients = [],
+  onUpdateClientPassword,
   onSendClientPhoto,
   onOpenSharePhones,
   isCloudAdminConnected = false,
@@ -183,6 +193,8 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<string>(initialTab);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [isNotifDrawerOpen, setIsNotifDrawerOpen] = useState<boolean>(false);
+  const unreadNotifsCount = notifications.filter((n) => !n.read).length;
 
   // Local state for editing
   const [localServices, setLocalServices] = useState<Service[]>(services);
@@ -1369,6 +1381,25 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
               )
             )}
 
+            <button
+              type="button"
+              onClick={() => setIsNotifDrawerOpen((o) => !o)}
+              className={`relative h-8 sm:h-9 px-2.5 rounded-lg border text-[11px] font-bold flex items-center gap-1.5 transition-all ${
+                unreadNotifsCount > 0
+                  ? 'bg-[#142318] border-[#25D366]/60 text-[#86efac] shadow-[0_0_12px_rgba(37,211,102,0.2)]'
+                  : 'bg-[#1D2125] border-white/10 text-[#F3F4F6] hover:border-[#F59E0B]/40'
+              }`}
+              title="Central de Chamadas ao Vivo (Notificações de Agendamento)"
+            >
+              <Bell className={`w-3.5 h-3.5 ${unreadNotifsCount > 0 ? 'text-[#25D366] animate-bounce' : 'text-[#F59E0B]'}`} />
+              <span className="hidden lg:inline">Chamadas</span>
+              {unreadNotifsCount > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full text-[9px] font-black bg-[#EF4444] text-white">
+                  {unreadNotifsCount}
+                </span>
+              )}
+            </button>
+
             {onOpenSharePhones && (
               <button
                 type="button"
@@ -1409,6 +1440,134 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Expandable Live Calls Notification Drawer for Owner */}
+        {isNotifDrawerOpen && (
+          <div className="max-w-7xl mx-auto mt-3 pt-3 border-t border-white/10">
+            <div className="rounded-2xl bg-[#0C0D0E] border border-[#25D366]/35 p-3.5 sm:p-4 space-y-3 shadow-2xl">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Bell className="w-4 h-4 text-[#25D366]" />
+                  <strong className="text-xs sm:text-sm font-black text-[#F3F4F6]">
+                    Central de Chamadas ao Vivo ({unreadNotifsCount} não lida{unreadNotifsCount === 1 ? '' : 's'})
+                  </strong>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      playNotificationChime();
+                      notify('Som de chamada testado!');
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-[#1D2125] hover:bg-[#25282c] text-[11px] font-bold text-[#FBBF24] border border-[#F59E0B]/30"
+                  >
+                    Testar Som
+                  </button>
+                  {unreadNotifsCount > 0 && onUpdateNotifications && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onUpdateNotifications(notifications.map((n) => ({ ...n, read: true })));
+                        notify('Todas as chamadas marcadas como lidas.');
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-[#142318] text-[11px] font-bold text-[#86efac] border border-[#25D366]/30"
+                    >
+                      Marcar Todas Lidas
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setIsNotifDrawerOpen(false)}
+                    className="p-1 text-[#9CA3AF] hover:text-white"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              {notifications.length === 0 ? (
+                <p className="text-xs text-[#9CA3AF] py-3 text-center">
+                  Nenhuma chamada recebida ainda. Assim que um cliente agendar, ela aparecerá aqui com som em tempo real.
+                </p>
+              ) : (
+                <div className="max-h-72 overflow-y-auto space-y-2 pr-1">
+                  {notifications.slice(0, 15).map((n) => {
+                    const targetBarber = localBarbers.find((b) => b.id === n.barberId);
+                    const matchingAppt = appointments.find((a) => a.id === n.appointmentId);
+                    const cleanDigits = (n.clientPhone || '').replace(/\D/g, '');
+                    const waPhone = cleanDigits.length <= 11 ? `55${cleanDigits}` : cleanDigits;
+                    const waHref = `https://wa.me/${waPhone}?text=${encodeURIComponent(
+                      `Olá ${n.clientName}! Recebemos seu agendamento na Barbearia IMPERADOR (${n.serviceName}) para ${n.dateFormatted} às ${n.time}.`
+                    )}`;
+                    const paymentChoice = matchingAppt?.clientPaymentChoice || n.clientPaymentChoice;
+                    return (
+                      <div
+                        key={n.id}
+                        className={`p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs ${
+                          !n.read
+                            ? 'bg-[#142318]/80 border-[#25D366]/45'
+                            : 'bg-[#151719] border-white/[0.06] opacity-80'
+                        }`}
+                      >
+                        <div className="space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {!n.read && <span className="w-2 h-2 rounded-full bg-[#25D366] animate-ping" />}
+                            <strong className="text-[#F3F4F6]">{n.clientName}</strong>
+                            <span className="font-mono text-[10px] text-[#FBBF24] bg-[#F59E0B]/10 px-1.5 py-0.5 rounded">
+                              {n.dateFormatted} · {n.time}
+                            </span>
+                            {paymentChoice === 'paid_with_receipt' && (
+                              <span className="text-[10px] font-bold text-[#86efac] bg-[#142318] border border-[#25D366]/40 px-1.5 py-0.5 rounded">
+                                Pix Pago (Conferir Zap)
+                              </span>
+                            )}
+                            {paymentChoice === 'not_paid' && (
+                              <span className="text-[10px] font-bold text-[#FDE68A] bg-[#221A10] border border-[#F59E0B]/35 px-1.5 py-0.5 rounded">
+                                Ainda Não Pago
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-[#9CA3AF]">
+                            {n.serviceName} · Barbeiro: <strong className="text-white">{targetBarber?.name || matchingAppt?.barberName || 'Profissional'}</strong> · {formatCurrencyBRL(n.price)}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {cleanDigits.length >= 8 && (
+                            <a
+                              href={waHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="px-2.5 py-1.5 rounded-lg bg-[#25D366] text-[#0C0D0E] font-bold text-[11px] flex items-center gap-1"
+                            >
+                              <MessageCircle className="w-3 h-3 fill-current" />
+                              <span>WhatsApp</span>
+                            </a>
+                          )}
+                          {!n.read && onUpdateNotifications && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateNotifications(
+                                  notifications.map((item) =>
+                                    item.id === n.id ? { ...item, read: true } : item
+                                  )
+                                )
+                              }
+                              className="px-2.5 py-1.5 rounded-lg bg-[#1D2125] text-[#9CA3AF] hover:text-white border border-white/10 text-[11px] font-semibold"
+                            >
+                              Marcar Lida
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* DESKTOP & TABLET NAVIGATION TABS */}
@@ -2400,6 +2559,7 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
             onUpdateVipSubscribers={onUpdateVipSubscribers}
             vipPlans={localVipConfig.plans || DEFAULT_VIP_PLANS}
             registeredClients={registeredClients}
+            onUpdateClientPassword={onUpdateClientPassword}
             galleryItems={galleryItems}
             onAddGalleryItem={(item) => onUpdateGallery([item, ...galleryItems])}
             onUpdateAppointments={onUpdateAppointments}
@@ -4586,12 +4746,12 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                     <span>Destino dos Agendamentos</span>
                   </label>
                   <select
-                    value={localConfig.whatsappDestination || 'owner'}
+                    value={localConfig.whatsappDestination || 'barber'}
                     onChange={(e) => setLocalConfig({ ...localConfig, whatsappDestination: e.target.value as any })}
                     className="w-full h-11 px-3.5 bg-[#0C0D0E] border border-white/10 rounded-xl text-base sm:text-xs font-bold text-[#F3F4F6] focus:border-[#25D366] focus:outline-none"
                   >
+                    <option value="barber">Para o WhatsApp do Barbeiro Selecionado (Padrão)</option>
                     <option value="owner">Sempre para o Meu WhatsApp (Dono / Central)</option>
-                    <option value="barber">Para o WhatsApp do Barbeiro Selecionado</option>
                     <option value="both">Exibir opções para Ambos (Dono e Barbeiro)</option>
                   </select>
                   <p className="text-[10px] sm:text-[11px] text-[#9CA3AF]">

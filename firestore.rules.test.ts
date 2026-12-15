@@ -19,7 +19,7 @@ export const DIRTY_DOZEN_TESTS: SecurityTestCase[] = [
     operation: 'create',
     expected: 'PERMISSION_DENIED',
     payload: { id: 'appt-1', ownerUid: 'anon', status: 'confirmed' },
-    reason: 'Unauthenticated request cannot create appointment.'
+    reason: 'Unauthenticated request without existing deterministic cli_(p|e)_* profile cannot create appointment.'
   },
   {
     id: 'DD-02',

@@ -5,7 +5,11 @@ import { MASTER_BARBERS } from '../data/barberData';
 import { phonesMatch } from '../utils/vipValidation';
 import { formatBrazilPhone } from '../utils/formatters';
 import { signInWithEmail, signInWithGoogle, signOutFirebase } from '../firebase';
-import { isBootstrappedAdminEmail } from '../services/firestoreSync';
+import {
+  findClientByCredentialsInCloud,
+  getClientPrimaryCloudId,
+  isBootstrappedAdminEmail,
+} from '../services/firestoreSync';
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -17,6 +21,7 @@ interface AuthModalProps {
   barbers?: Barber[];
   registeredClients?: ClientUser[];
   contextHint?: 'vip' | 'booking' | null;
+  shopWhatsApp?: string;
 }
 
 export const AuthModal: React.FC<AuthModalProps> = ({
@@ -28,7 +33,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   onAdminLogin,
   barbers = MASTER_BARBERS,
   registeredClients = [],
-  contextHint = null
+  contextHint = null,
+  shopWhatsApp = '(21) 97425-6339',
 }) => {
   const [activeTab, setActiveTab] = useState<'client' | 'barber' | 'admin'>(() => {
     if (initialMode === 'admin-login') return 'admin';
@@ -39,8 +45,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [isRegisterMode, setIsRegisterMode] = useState<boolean>(initialMode === 'client-register');
 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [errorAction, setErrorAction] = useState<'complete-register' | 'reset-password' | null>(null);
+  const [errorAction, setErrorAction] = useState<'complete-register' | 'reset-password' | 'switch-login' | null>(null);
   const [googleBusy, setGoogleBusy] = useState<boolean>(false);
+  const [clientBusy, setClientBusy] = useState<boolean>(false);
 
   // Client Form State
   const [clientName, setClientName] = useState('');
@@ -130,8 +137,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
   };
 
-  const handleClientSubmit = (e: React.FormEvent) => {
+  const buildForgotPasswordWhatsAppUrl = () => {
+    const cleanShopPhone = (shopWhatsApp || '(21) 97425-6339').replace(/\D/g, '');
+    const fullPhone = cleanShopPhone.length <= 11 ? `55${cleanShopPhone}` : cleanShopPhone;
+    const identifier = clientPhone.trim() || clientEmail.trim() || 'meu cadastro';
+    const msg = `Olá! Esqueci minha senha de acesso na Barbearia IMPERADOR (${identifier}). Pode definir uma nova senha no painel ADM pra mim?`;
+    return `https://wa.me/${fullPhone}?text=${encodeURIComponent(msg)}`;
+  };
+
+  const handleClientSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (clientBusy) return;
     setErrorMsg(null);
     setErrorAction(null);
 
@@ -165,39 +181,74 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         return;
       }
 
-      const existingMatch = registeredClients.find(
-        (c) =>
-          (hasValidPhone && phonesMatch(c.phone, rawPhone)) ||
-          (hasValidEmail && c.email && c.email.trim().toLowerCase() === cleanEmail)
-      );
-      if (existingMatch) {
-        const updatedExisting: ClientUser = {
-          ...existingMatch,
+      setClientBusy(true);
+      try {
+        const localMatch = registeredClients.find(
+          (c) =>
+            (hasValidPhone && phonesMatch(c.phone, rawPhone)) ||
+            (hasValidEmail && c.email && c.email.trim().toLowerCase() === cleanEmail)
+        );
+        const cloudMatch = await findClientByCredentialsInCloud({
+          phone: hasValidPhone ? rawPhone : undefined,
+          email: hasValidEmail ? cleanEmail : undefined,
+        });
+        const existingMatch = cloudMatch || localMatch || null;
+
+        if (existingMatch && existingMatch.password) {
+          if (cleanPass === existingMatch.password) {
+            onClientLogin({
+              ...existingMatch,
+              name: cleanName || existingMatch.name,
+              phone: hasValidPhone ? formatBrazilPhone(rawPhone) || rawPhone : existingMatch.phone,
+              email: hasValidEmail ? cleanEmail : existingMatch.email,
+            });
+            setClientPassword('');
+            onClose();
+            return;
+          }
+          setErrorMsg(
+            'Já existe uma conta cadastrada com este celular ou e-mail. Clique em "Já Tenho Conta" para entrar ou peça ao barbeiro para redefinir sua senha.'
+          );
+          setErrorAction('switch-login');
+          return;
+        }
+
+        const formattedPhone = hasValidPhone ? formatBrazilPhone(rawPhone) || rawPhone : existingMatch?.phone || '';
+        const finalEmail = hasValidEmail ? cleanEmail : existingMatch?.email || '';
+        const deterministicId = getClientPrimaryCloudId({
+          id: existingMatch?.id,
+          phone: formattedPhone,
+          email: finalEmail,
           name: cleanName,
-          phone: hasValidPhone ? formatBrazilPhone(rawPhone) || rawPhone : existingMatch.phone,
-          email: hasValidEmail ? cleanEmail : existingMatch.email,
-          password: cleanPass
-        };
-        onClientLogin(updatedExisting);
+        });
+
+        const userToSave: ClientUser = existingMatch
+          ? {
+              ...existingMatch,
+              id: deterministicId,
+              name: cleanName,
+              phone: formattedPhone,
+              email: finalEmail,
+              password: cleanPass,
+            }
+          : {
+              id: deterministicId,
+              name: cleanName,
+              email: finalEmail,
+              phone: formattedPhone,
+              password: cleanPass,
+              memberCode: `IMP-${Math.floor(1000 + Math.random() * 9000)}`,
+              tier: 'Cliente Cadastrado',
+              points: 0,
+              joinedDate: new Intl.DateTimeFormat('pt-BR', { month: 'long', year: 'numeric' }).format(new Date()),
+            };
+
+        onClientLogin(userToSave);
         setClientPassword('');
         onClose();
-        return;
+      } finally {
+        setClientBusy(false);
       }
-
-      const newUser: ClientUser = {
-        id: `usr-${Date.now()}`,
-        name: cleanName,
-        email: hasValidEmail ? cleanEmail : '',
-        phone: hasValidPhone ? formatBrazilPhone(rawPhone) || rawPhone : '',
-        password: cleanPass,
-        memberCode: `IMP-${Math.floor(1000 + Math.random() * 9000)}`,
-        tier: 'Cliente Cadastrado',
-        points: 0,
-        joinedDate: new Intl.DateTimeFormat('pt-BR', { month: 'long', year: 'numeric' }).format(new Date())
-      };
-      onClientLogin(newUser);
-      setClientPassword('');
-      onClose();
     } else {
       const rawIdentifier = clientPhone.trim();
       const isEmailAttempt = rawIdentifier.includes('@');
@@ -215,38 +266,60 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         return;
       }
 
-      const matched = registeredClients.find(
-        (c) =>
-          (cleanPhone && phonesMatch(c.phone, cleanPhone)) ||
-          (cleanEmail && c.email && c.email.trim().toLowerCase() === cleanEmail)
-      );
-
-      if (!matched) {
-        setErrorMsg(
-          'Cadastro não encontrado neste aparelho. Confira seu celular/e-mail ou clique em "Criar Cadastro" abaixo.'
+      setClientBusy(true);
+      try {
+        const localMatched = registeredClients.find(
+          (c) =>
+            (cleanPhone && phonesMatch(c.phone, cleanPhone)) ||
+            (cleanEmail && c.email && c.email.trim().toLowerCase() === cleanEmail)
         );
-        setErrorAction('complete-register');
-        return;
-      }
+        const cloudMatched = await findClientByCredentialsInCloud({
+          phone: cleanPhone || undefined,
+          email: cleanEmail || undefined,
+        });
 
-      if (matched.password) {
-        if (!cleanPass) {
-          setErrorMsg('Digite sua senha de acesso para entrar.');
+        const matched: ClientUser | null = cloudMatched
+          ? {
+              ...(localMatched || cloudMatched),
+              ...cloudMatched,
+              password: cloudMatched.password || localMatched?.password,
+            }
+          : localMatched || null;
+
+        if (!matched) {
+          setErrorMsg(
+            'Cadastro ainda não encontrado. Confira seu celular/e-mail ou clique em "Criar Cadastro" abaixo.'
+          );
+          setErrorAction('complete-register');
           return;
         }
-        if (cleanPass !== matched.password) {
-          setErrorMsg('Senha incorreta para este celular/e-mail.');
-          setErrorAction('reset-password');
-          return;
-        }
-        onClientLogin(matched);
-      } else {
-        const updatedMatched = cleanPass.length >= 4 ? { ...matched, password: cleanPass } : matched;
-        onClientLogin(updatedMatched);
-      }
 
-      setClientPassword('');
-      onClose();
+        if (matched.password) {
+          if (!cleanPass) {
+            setErrorMsg('Digite sua senha de acesso para entrar.');
+            setErrorAction('reset-password');
+            return;
+          }
+          if (cleanPass !== matched.password) {
+            setErrorMsg('Senha incorreta para este celular/e-mail.');
+            setErrorAction('reset-password');
+            return;
+          }
+          onClientLogin(matched);
+        } else {
+          if (cleanPass.length > 0 && cleanPass.length < 4) {
+            setErrorMsg('Crie uma senha com pelo menos 4 dígitos para proteger sua conta.');
+            return;
+          }
+          const updatedMatched = cleanPass.length >= 4 ? { ...matched, password: cleanPass } : matched;
+          onClientLogin(updatedMatched);
+        }
+
+        setClientPassword('');
+        onClose();
+      } finally {
+        setClientBusy(false);
+      }
     }
   };
 
@@ -451,19 +524,42 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 Completar Cadastro Rápido com este Número →
               </button>
             )}
+            {activeTab === 'client' && errorAction === 'switch-login' && (
+              <div className="space-y-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsRegisterMode(false);
+                    if (!clientPhone.trim() && clientEmail.trim()) {
+                      setClientPhone(clientEmail.trim());
+                    }
+                    setClientPassword('');
+                    setErrorMsg(null);
+                    setErrorAction(null);
+                  }}
+                  className="w-full py-2 px-3 rounded-lg bg-[#F59E0B] hover:bg-[#D97706] text-[#0C0D0E] font-black text-[11px] uppercase tracking-wider transition-all"
+                >
+                  Ir para Login (&ldquo;Já Tenho Conta&rdquo;) →
+                </button>
+                <a
+                  href={buildForgotPasswordWhatsAppUrl()}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="block w-full py-2 px-3 rounded-lg bg-[#25D366]/15 hover:bg-[#25D366]/25 border border-[#25D366]/40 text-[#86efac] font-bold text-[11px] transition-all text-center"
+                >
+                  Esqueci minha senha · Pedir nova senha no WhatsApp
+                </a>
+              </div>
+            )}
             {activeTab === 'client' && errorAction === 'reset-password' && (
-              <button
-                type="button"
-                onClick={() => {
-                  setIsRegisterMode(true);
-                  setClientPassword('');
-                  setErrorMsg(null);
-                  setErrorAction(null);
-                }}
-                className="w-full py-2 px-3 rounded-lg bg-[#F59E0B]/20 hover:bg-[#F59E0B]/30 border border-[#F59E0B]/50 text-[#FDE68A] font-bold text-[11px] transition-all"
+              <a
+                href={buildForgotPasswordWhatsAppUrl()}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="block w-full py-2 px-3 rounded-lg bg-[#25D366]/15 hover:bg-[#25D366]/25 border border-[#25D366]/40 text-[#86efac] font-bold text-[11px] transition-all text-center"
               >
-                Esqueceu a senha? Criar nova senha para este WhatsApp →
-              </button>
+                Esqueceu a senha? Pedir nova senha ao barbeiro no WhatsApp →
+              </a>
             )}
           </div>
         )}
@@ -629,12 +725,24 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             )}
 
             <div>
+            <div className="flex items-center justify-between mb-1">
               <label
                 htmlFor={isRegisterMode ? 'client-register-password' : 'client-login-password'}
-                className="text-[10px] font-bold uppercase text-[#9CA3AF] block mb-1"
+                className="text-[10px] font-bold uppercase text-[#9CA3AF] block"
               >
                 {isRegisterMode ? 'Crie sua Senha de Login (mín. 4 dígitos) *' : 'Senha de Acesso *'}
               </label>
+              {!isRegisterMode && (
+                <a
+                  href={buildForgotPasswordWhatsAppUrl()}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[10px] font-bold text-[#FBBF24] hover:underline"
+                >
+                  Esqueci minha senha
+                </a>
+              )}
+            </div>
               <div className="relative">
                 <Lock className="w-4 h-4 absolute left-3 top-3 sm:top-2.5 text-[#9CA3AF]" />
                 <input
@@ -674,9 +782,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
             <button
               type="submit"
-              className="w-full h-11 rounded-lg bg-[#F59E0B] hover:bg-[#D97706] text-[#0C0D0E] font-black text-xs uppercase tracking-wider transition-all shadow-md mt-2 flex items-center justify-center gap-2"
+              disabled={clientBusy}
+              className="w-full h-11 rounded-lg bg-[#F59E0B] hover:bg-[#D97706] text-[#0C0D0E] font-black text-xs uppercase tracking-wider transition-all shadow-md mt-2 flex items-center justify-center gap-2 disabled:opacity-60"
             >
-              <span>{isRegisterMode ? 'Concluir Cadastro' : 'Entrar na Minha Conta'}</span>
+              <span>
+                {clientBusy
+                  ? 'Verificando na nuvem...'
+                  : isRegisterMode
+                  ? 'Concluir Cadastro'
+                  : 'Entrar na Minha Conta'}
+              </span>
               <ArrowRight className="w-4 h-4" />
             </button>
 

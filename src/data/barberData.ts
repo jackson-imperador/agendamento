@@ -353,7 +353,7 @@ export const INITIAL_ATELIER_CONFIG: AtelierConfig = {
   phone: '(21) 97425-6339',
   instagram: '@imperador.corte11',
   mainWhatsApp: '(21) 97425-6339',
-  whatsappDestination: 'owner',
+  whatsappDestination: 'barber',
   autoOpenWhatsAppOnBooking: true,
   address: 'Rio de Janeiro',
   city: 'Rio de Janeiro - RJ',

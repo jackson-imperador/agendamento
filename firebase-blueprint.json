@@ -144,6 +144,11 @@
           "type": "string",
           "maxLength": 40
         },
+        "password": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Client login password manageable by client on signup and resettable by admin"
+        },
         "staffEmails": {
           "type": "array",
           "description": "Authorized owner and barber emails allowed to view client benefits"
@@ -158,6 +163,28 @@
         }
       },
       "required": ["id", "ownerUid", "name", "email", "phone", "memberCode", "tier", "points", "joinedDate", "staffEmails", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "ClientLookup": {
+      "title": "ClientLookup",
+      "description": "Deterministic email or phone alias mapping to canonical clientId for multi-device password login",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clientId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^cli_(p|e)_[a-zA-Z0-9_\\-]+$"
+        },
+        "serverUpdatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "clientId", "serverUpdatedAt"]
     },
     "Appointment": {
       "title": "Appointment",
@@ -472,6 +499,14 @@
         "price": {
           "type": "number"
         },
+        "clientPaymentChoice": {
+          "type": "string",
+          "enum": ["paid_with_receipt", "not_paid"]
+        },
+        "paymentSummary": {
+          "type": "string",
+          "maxLength": 160
+        },
         "read": {
           "type": "boolean"
         },
@@ -556,6 +591,14 @@
     "/clients/{clientId}": {
       "schema": { "$ref": "#/entities/ClientProfile" },
       "description": "Registered client accounts and loyalty points"
+    },
+    "/clients/{clientId}/my_appointments/{appointmentId}": {
+      "schema": { "$ref": "#/entities/Appointment" },
+      "description": "Client-scoped appointment mirror for multi-device booking history"
+    },
+    "/client_lookups/{lookupId}": {
+      "schema": { "$ref": "#/entities/ClientLookup" },
+      "description": "Alias index mapping normalized e-mail/phone identifiers to canonical client documents"
     },
     "/appointments/{appointmentId}": {
       "schema": { "$ref": "#/entities/Appointment" },

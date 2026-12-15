@@ -40,6 +40,68 @@ export const sanitizeFirestoreId = (raw: string): string => {
   return cleaned || `doc_${Date.now()}`;
 };
 
+const deterministicHash = (input: string): string => {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < input.length; i++) {
+    const c = input.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= c + i;
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(36)}${(h2 >>> 0).toString(36)}`.slice(0, 20);
+};
+
+export const normalizeBrazilPhoneDigits = (phone?: string | null): string => {
+  const d = (phone || '').replace(/\D/g, '');
+  if (d.length >= 12 && d.startsWith('55')) {
+    return d.slice(2);
+  }
+  return d;
+};
+
+export const isDeterministicClientCloudId = (id?: string | null): boolean =>
+  Boolean(id && /^cli_(p|e)_[a-zA-Z0-9_-]+$/.test(id) && id.length <= 128);
+
+export const getClientPrimaryCloudId = (params: {
+  id?: string | null;
+  phone?: string | null;
+  email?: string | null;
+  name?: string | null;
+}): string => {
+  if (isDeterministicClientCloudId(params.id)) {
+    return params.id!;
+  }
+  const digits = normalizeBrazilPhoneDigits(params.phone);
+  if (digits.length >= 8) {
+    return `cli_p_${digits.slice(0, 20)}`;
+  }
+  const cleanEmail = (params.email || '').trim().toLowerCase();
+  if (cleanEmail.includes('@')) {
+    return `cli_e_${deterministicHash(cleanEmail)}`;
+  }
+  const cleanName = (params.name || 'cliente').trim().toLowerCase() || 'cliente';
+  return `cli_e_${deterministicHash(cleanName)}`;
+};
+
+export const getClientLookupIds = (params: {
+  phone?: string | null;
+  email?: string | null;
+}): string[] => {
+  const ids: string[] = [];
+  const cleanEmail = (params.email || '').trim().toLowerCase();
+  if (cleanEmail.includes('@')) {
+    ids.push(`e_${deterministicHash(cleanEmail)}`);
+  }
+  const digits = normalizeBrazilPhoneDigits(params.phone);
+  if (digits.length >= 8) {
+    ids.push(`p8_${digits.slice(-8)}`);
+    ids.push(`p_${digits.slice(0, 20)}`);
+  }
+  return Array.from(new Set(ids));
+};
+
 export const isBootstrappedAdminEmail = (email?: string | null): boolean =>
   Boolean(email && email.trim().toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL);
 
@@ -483,7 +545,7 @@ export async function updateBookedSlotInCloud(
   slotKey: string,
   action: 'add' | 'remove'
 ): Promise<void> {
-  if (!auth.currentUser || !auth.currentUser.emailVerified || !slotKey) return;
+  if (!slotKey) return;
   const scheduleRef = doc(db, 'public_storefront', 'schedule');
   try {
     await runTransaction(db, async (tx) => {
@@ -596,63 +658,228 @@ export async function findClientCloudProfile(
   return null;
 }
 
-export async function upsertClientProfileInCloud(
-  user: ClientUser,
-  barbers: Barber[]
-): Promise<CloudSaveResult> {
-  const uid = auth.currentUser?.uid;
-  if (!uid || !auth.currentUser?.emailVerified) {
-    return { ok: false, error: 'Sessão Google não verificada para salvar perfil na nuvem.' };
+export async function findClientByCredentialsInCloud(params: {
+  phone?: string;
+  email?: string;
+}): Promise<ClientUser | null> {
+  const digits = normalizeBrazilPhoneDigits(params.phone);
+  const cleanEmail = (params.email || '').trim().toLowerCase();
+  const directCandidates: string[] = [];
+  if (digits.length >= 8) {
+    directCandidates.push(`cli_p_${digits.slice(0, 20)}`);
+  }
+  if (cleanEmail.includes('@')) {
+    directCandidates.push(`cli_e_${deterministicHash(cleanEmail)}`);
   }
 
-  // Always anchor the authenticated user's profile at clients/{uid} so any device finds it cleanly
-  const targetId = uid;
+  try {
+    for (const candidateId of directCandidates) {
+      const snap = await getDoc(doc(db, 'clients', candidateId));
+      if (snap.exists()) {
+        return mapDocToClientUser(snap.data(), snap.id);
+      }
+    }
+
+    const lookupIds = getClientLookupIds({ phone: params.phone, email: cleanEmail });
+    for (const lookupId of lookupIds) {
+      const lookupSnap = await getDoc(doc(db, 'client_lookups', lookupId));
+      if (lookupSnap.exists()) {
+        const targetClientId = String(lookupSnap.data().clientId || '');
+        if (isDeterministicClientCloudId(targetClientId)) {
+          const clientSnap = await getDoc(doc(db, 'clients', targetClientId));
+          if (clientSnap.exists()) {
+            return mapDocToClientUser(clientSnap.data(), clientSnap.id);
+          }
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('Aviso ao consultar cadastro na nuvem:', err);
+  }
+
+  return null;
+}
+
+export async function fetchClientAppointmentsInCloud(clientId?: string | null): Promise<Appointment[]> {
+  if (!isDeterministicClientCloudId(clientId)) return [];
+  try {
+    const snap = await getDocs(collection(db, 'clients', clientId!, 'my_appointments'));
+    const list = snap.docs.map((d) => mapDocToAppointment(d.data(), d.id));
+    list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+    return list;
+  } catch (err) {
+    console.warn('Aviso ao carregar agendamentos do cliente na nuvem:', err);
+    return [];
+  }
+}
+
+async function syncClientLookupsInCloud(
+  clientId: string,
+  phone: string,
+  email: string
+): Promise<void> {
+  if (!isDeterministicClientCloudId(clientId)) return;
+  const lookupIds = getClientLookupIds({ phone, email });
+  await Promise.all(
+    lookupIds.map((lookupId) =>
+      setDoc(doc(db, 'client_lookups', lookupId), {
+        id: lookupId,
+        clientId,
+        serverUpdatedAt: serverTimestamp(),
+      }).catch((err) => console.warn(`Aviso ao atualizar índice ${lookupId}:`, err))
+    )
+  );
+}
+
+export async function upsertClientProfileInCloud(
+  user: ClientUser,
+  barbers: Barber[],
+  options?: { allowAdminPasswordOverwrite?: boolean }
+): Promise<CloudSaveResult & { clientId?: string }> {
+  const isVerifiedAdmin = Boolean(
+    auth.currentUser?.emailVerified && isBootstrappedAdminEmail(auth.currentUser?.email)
+  );
+  const isVerifiedMatchingUid = Boolean(
+    auth.currentUser?.uid &&
+      auth.currentUser?.emailVerified &&
+      user.id === auth.currentUser.uid
+  );
+
+  const targetId = isVerifiedMatchingUid
+    ? auth.currentUser!.uid
+    : getClientPrimaryCloudId(user);
+
   const clientRef = doc(db, 'clients', targetId);
   const staffEmails = getShopStaffEmails(barbers);
-  const cleanName = (user.name || auth.currentUser.displayName || 'Cliente').trim().slice(0, 120);
+  const cleanName = (user.name || auth.currentUser?.displayName || 'Cliente').trim().slice(0, 120);
   const safeName = cleanName.length >= 2 ? cleanName : 'Cliente';
   const cleanPhone = (user.phone || '').trim().slice(0, 40);
-  const cleanEmail = (user.email || auth.currentUser.email || '').trim().toLowerCase().slice(0, 180);
+  const cleanEmail = (user.email || (isVerifiedMatchingUid ? auth.currentUser?.email : '') || '')
+    .trim()
+    .toLowerCase()
+    .slice(0, 180);
+  const cleanPassword = (user.password || '').trim().slice(0, 100);
 
   try {
     const existingSnap = await getDoc(clientRef);
     if (!existingSnap.exists()) {
-      await setDoc(clientRef, {
-        id: targetId,
-        ownerUid: targetId,
-        name: safeName,
-        email: cleanEmail,
-        phone: cleanPhone,
-        memberCode: (user.memberCode || `IMP-${Math.floor(1000 + Math.random() * 9000)}`).slice(0, 32),
-        tier: isBootstrappedAdminEmail(auth.currentUser.email) ? user.tier : 'Cliente Cadastrado',
-        points: isBootstrappedAdminEmail(auth.currentUser.email) ? Math.max(0, Math.round(user.points || 0)) : 0,
-        joinedDate: (user.joinedDate || new Intl.DateTimeFormat('pt-BR', { month: 'long', year: 'numeric' }).format(new Date())).slice(0, 40),
-        staffEmails,
-        serverCreatedAt: serverTimestamp(),
-        serverUpdatedAt: serverTimestamp(),
-      });
+      await setDoc(
+        clientRef,
+        stripUndefined({
+          id: targetId,
+          ownerUid: targetId,
+          name: safeName,
+          email: cleanEmail,
+          phone: cleanPhone,
+          password: cleanPassword || undefined,
+          memberCode: (user.memberCode || `IMP-${Math.floor(1000 + Math.random() * 9000)}`).slice(0, 32),
+          tier: isVerifiedAdmin ? user.tier : 'Cliente Cadastrado',
+          points: isVerifiedAdmin ? Math.max(0, Math.round(user.points || 0)) : 0,
+          joinedDate: (
+            user.joinedDate ||
+            new Intl.DateTimeFormat('pt-BR', { month: 'long', year: 'numeric' }).format(new Date())
+          ).slice(0, 40),
+          staffEmails,
+          serverCreatedAt: serverTimestamp(),
+          serverUpdatedAt: serverTimestamp(),
+        })
+      );
     } else {
-      await updateDoc(clientRef, {
-        name: (safeName || existingSnap.data().name || 'Cliente').trim().slice(0, 120),
-        phone: (cleanPhone || existingSnap.data().phone || '').trim().slice(0, 40),
-        email: (cleanEmail || existingSnap.data().email || '').trim().slice(0, 180),
+      const existingData = existingSnap.data();
+      const existingPass =
+        typeof existingData.password === 'string' ? existingData.password.trim() : '';
+      const canSetPassword =
+        isVerifiedAdmin && options?.allowAdminPasswordOverwrite
+          ? cleanPassword
+          : existingPass
+          ? existingPass
+          : cleanPassword;
+
+      const updateFields: Record<string, unknown> = {
+        name: (safeName || existingData.name || 'Cliente').trim().slice(0, 120),
+        phone: (cleanPhone || existingData.phone || '').trim().slice(0, 40),
+        email: (cleanEmail || existingData.email || '').trim().slice(0, 180),
         serverUpdatedAt: serverTimestamp(),
-      });
+      };
+      if (canSetPassword) {
+        updateFields.password = canSetPassword;
+      }
+      if (isDeterministicClientCloudId(targetId) || isVerifiedAdmin) {
+        updateFields.staffEmails = staffEmails;
+      }
+      await updateDoc(clientRef, updateFields);
     }
-    return { ok: true };
+
+    if (isDeterministicClientCloudId(targetId)) {
+      await syncClientLookupsInCloud(targetId, cleanPhone, cleanEmail);
+    }
+    return { ok: true, clientId: targetId };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.warn('Erro ao salvar perfil do cliente na nuvem:', error);
-    return { ok: false, error: message };
+    return { ok: false, error: message, clientId: targetId };
   }
+}
+
+export async function adminResetClientPasswordInCloud(
+  client: ClientUser,
+  newPassword: string,
+  barbers: Barber[]
+): Promise<CloudSaveResult & { clientId: string }> {
+  const cleanPass = newPassword.trim().slice(0, 100);
+  const deterministicId = getClientPrimaryCloudId(client);
+  if (!auth.currentUser?.emailVerified || !isBootstrappedAdminEmail(auth.currentUser.email)) {
+    return {
+      ok: false,
+      clientId: deterministicId,
+      error: 'Conecte sua conta Google de proprietário para gravar a nova senha na nuvem.',
+    };
+  }
+
+  const results: CloudSaveResult[] = [];
+  // Always ensure the deterministic lookup profile (cli_p_* / cli_e_*) has the updated password so client login by phone/email works on any phone
+  const deterministicRes = await upsertClientProfileInCloud(
+    { ...client, id: deterministicId, password: cleanPass },
+    barbers,
+    { allowAdminPasswordOverwrite: true }
+  );
+  results.push(deterministicRes);
+
+  // If the client also had a separate Firebase UID doc (e.g. legacy Google UID), update it if present
+  if (
+    client.id &&
+    client.id !== deterministicId &&
+    !client.id.startsWith('usr-') &&
+    !client.id.startsWith('client-') &&
+    !client.id.startsWith('cust-')
+  ) {
+    try {
+      const legacyRef = doc(db, 'clients', sanitizeFirestoreId(client.id));
+      const snap = await getDoc(legacyRef);
+      if (snap.exists()) {
+        await updateDoc(legacyRef, {
+          password: cleanPass,
+          serverUpdatedAt: serverTimestamp(),
+        });
+      }
+    } catch (err) {
+      console.warn('Aviso ao atualizar senha em perfil legado:', err);
+    }
+  }
+
+  const firstFailure = results.find((r) => !r.ok);
+  return firstFailure
+    ? { ok: false, clientId: deterministicId, error: firstFailure.error }
+    : { ok: true, clientId: deterministicId };
 }
 
 export async function incrementClientPointsInCloud(
   clientId: string,
   addedPoints: number
 ): Promise<void> {
-  const uid = auth.currentUser?.uid;
-  if (!uid || !auth.currentUser?.emailVerified || addedPoints <= 0) return;
+  if (addedPoints <= 0) return;
+  const isVerified = Boolean(auth.currentUser?.emailVerified);
+  if (!isVerified && !isDeterministicClientCloudId(clientId)) return;
 
   const targetId = sanitizeFirestoreId(clientId);
   const clientRef = doc(db, 'clients', targetId);
@@ -672,10 +899,25 @@ export async function incrementClientPointsInCloud(
 
 export async function createAppointmentInCloud(
   appt: Appointment,
-  barbers: Barber[]
+  barbers: Barber[],
+  clientOwner?: ClientUser | null
 ): Promise<void> {
-  const uid = auth.currentUser?.uid;
-  if (!uid || !auth.currentUser?.emailVerified) return;
+  const uid =
+    auth.currentUser?.emailVerified && auth.currentUser?.uid
+      ? auth.currentUser.uid
+      : isDeterministicClientCloudId(clientOwner?.id)
+      ? clientOwner!.id
+      : clientOwner
+      ? getClientPrimaryCloudId(clientOwner)
+      : '';
+  if (!uid) return;
+
+  if (clientOwner && isDeterministicClientCloudId(uid)) {
+    const snap = await getDoc(doc(db, 'clients', uid)).catch(() => null);
+    if (!snap || !snap.exists()) {
+      await upsertClientProfileInCloud({ ...clientOwner, id: uid }, barbers);
+    }
+  }
 
   const docId = sanitizeFirestoreId(appt.id);
   const payload = stripUndefined({
@@ -720,6 +962,11 @@ export async function createAppointmentInCloud(
 
   try {
     await setDoc(doc(db, 'appointments', docId), payload);
+    if (isDeterministicClientCloudId(uid)) {
+      await setDoc(doc(db, 'clients', uid, 'my_appointments', docId), payload).catch((err) =>
+        console.warn('Aviso ao espelhar agendamento no perfil do cliente:', err)
+      );
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `appointments/${docId}`);
   }
@@ -727,15 +974,27 @@ export async function createAppointmentInCloud(
 
 export async function updateAppointmentFieldsInCloud(
   appointmentId: string,
-  fields: Record<string, unknown>
+  fields: Record<string, unknown>,
+  clientOwnerId?: string | null
 ): Promise<void> {
-  if (!auth.currentUser || !auth.currentUser.emailVerified) return;
+  const isVerified = Boolean(auth.currentUser?.emailVerified);
+  const canClientWrite = isDeterministicClientCloudId(clientOwnerId);
+  if (!isVerified && !canClientWrite) return;
+
   const docId = sanitizeFirestoreId(appointmentId);
+  const updatePayload = {
+    ...stripUndefined(fields),
+    serverUpdatedAt: serverTimestamp(),
+  };
+
   try {
-    await updateDoc(doc(db, 'appointments', docId), {
-      ...stripUndefined(fields),
-      serverUpdatedAt: serverTimestamp(),
-    });
+    await updateDoc(doc(db, 'appointments', docId), updatePayload);
+    if (canClientWrite) {
+      await updateDoc(
+        doc(db, 'clients', clientOwnerId!, 'my_appointments', docId),
+        updatePayload
+      ).catch(() => {});
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `appointments/${docId}`);
   }
@@ -743,32 +1002,64 @@ export async function updateAppointmentFieldsInCloud(
 
 export async function createNotificationInCloud(
   notif: BarberNotification,
-  barbers: Barber[]
+  barbers: Barber[],
+  clientOwnerId?: string | null
 ): Promise<void> {
-  const uid = auth.currentUser?.uid;
-  if (!uid || !auth.currentUser?.emailVerified) return;
+  const uid =
+    auth.currentUser?.emailVerified && auth.currentUser?.uid
+      ? auth.currentUser.uid
+      : isDeterministicClientCloudId(clientOwnerId)
+      ? clientOwnerId!
+      : '';
+  if (!uid) return;
   const docId = sanitizeFirestoreId(notif.id);
   try {
-    await setDoc(doc(db, 'notifications', docId), {
-      id: docId,
-      ownerUid: uid,
-      staffEmails: getShopStaffEmails(barbers),
-      barberId: notif.barberId.slice(0, 128),
-      appointmentId: sanitizeFirestoreId(notif.appointmentId),
-      clientName: notif.clientName.slice(0, 120),
-      clientPhone: notif.clientPhone.slice(0, 40),
-      serviceName: notif.serviceName.slice(0, 140),
-      date: notif.date.slice(0, 20),
-      dateFormatted: notif.dateFormatted.slice(0, 40),
-      time: notif.time.slice(0, 20),
-      price: Number(notif.price || 0),
-      read: Boolean(notif.read),
-      createdAt: (notif.createdAt || new Date().toISOString()).slice(0, 60),
-      serverCreatedAt: serverTimestamp(),
+    await setDoc(
+      doc(db, 'notifications', docId),
+      stripUndefined({
+        id: docId,
+        ownerUid: uid,
+        staffEmails: getShopStaffEmails(barbers),
+        barberId: notif.barberId.slice(0, 128),
+        appointmentId: sanitizeFirestoreId(notif.appointmentId),
+        clientName: notif.clientName.slice(0, 120),
+        clientPhone: notif.clientPhone.slice(0, 40),
+        serviceName: notif.serviceName.slice(0, 140),
+        date: notif.date.slice(0, 20),
+        dateFormatted: notif.dateFormatted.slice(0, 40),
+        time: notif.time.slice(0, 20),
+        price: Number(notif.price || 0),
+        clientPaymentChoice: notif.clientPaymentChoice,
+        paymentSummary: notif.paymentSummary?.slice(0, 160),
+        read: Boolean(notif.read),
+        createdAt: (notif.createdAt || new Date().toISOString()).slice(0, 60),
+        serverCreatedAt: serverTimestamp(),
+        serverUpdatedAt: serverTimestamp(),
+      })
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `notifications/${docId}`);
+  }
+}
+
+export async function updateNotificationPaymentInCloud(
+  notificationId: string,
+  fields: { clientPaymentChoice?: 'paid_with_receipt' | 'not_paid'; paymentSummary?: string },
+  clientOwnerId?: string | null
+): Promise<void> {
+  const isVerified = Boolean(auth.currentUser?.emailVerified);
+  if (!isVerified && !isDeterministicClientCloudId(clientOwnerId)) return;
+  const docId = sanitizeFirestoreId(notificationId);
+  try {
+    await updateDoc(doc(db, 'notifications', docId), {
+      ...stripUndefined({
+        clientPaymentChoice: fields.clientPaymentChoice,
+        paymentSummary: fields.paymentSummary?.slice(0, 160),
+      }),
       serverUpdatedAt: serverTimestamp(),
     });
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `notifications/${docId}`);
+    console.warn(`Aviso ao atualizar pagamento da chamada (${docId}):`, error);
   }
 }
 
@@ -894,7 +1185,8 @@ export async function createVipSubscriberInCloud(
   ownerUidOverride?: string
 ): Promise<CloudSaveResult> {
   const uid = ownerUidOverride || auth.currentUser?.uid;
-  if (!uid || !auth.currentUser?.emailVerified) {
+  const isVerified = Boolean(auth.currentUser?.emailVerified);
+  if (!uid || (!isVerified && !isDeterministicClientCloudId(uid))) {
     return { ok: false, error: 'Sessão não verificada.' };
   }
   const docId = sanitizeFirestoreId(sub.id);
@@ -1040,6 +1332,7 @@ function mapDocToClientUser(data: Record<string, unknown>, id: string): ClientUs
     name: String(data.name || 'Cliente'),
     email: String(data.email || ''),
     phone: String(data.phone || ''),
+    password: typeof data.password === 'string' && data.password.length > 0 ? data.password : undefined,
     memberCode: String(data.memberCode || 'IMP-0000'),
     tier: (data.tier as ClientUser['tier']) || 'Cliente Cadastrado',
     points: Number(data.points || 0),
@@ -1116,7 +1409,7 @@ export function subscribeAuthenticatedUserData(params: {
       (snap) => {
         if (snap.exists()) {
           const mapped = mapDocToClientUser(snap.data(), snap.id);
-          if (mapped.phone.replace(/\D/g, '').length >= 8) {
+          if (mapped.phone.replace(/\D/g, '').length >= 8 || (mapped.email && mapped.email.includes('@'))) {
             params.onOwnClientProfile(mapped);
             return;
           }
@@ -1232,6 +1525,12 @@ export function subscribeAuthenticatedUserData(params: {
               dateFormatted: String(data.dateFormatted || ''),
               time: String(data.time || ''),
               price: Number(data.price || 0),
+              clientPaymentChoice:
+                data.clientPaymentChoice === 'paid_with_receipt' || data.clientPaymentChoice === 'not_paid'
+                  ? data.clientPaymentChoice
+                  : undefined,
+              paymentSummary:
+                typeof data.paymentSummary === 'string' ? data.paymentSummary : undefined,
               read: Boolean(data.read),
               createdAt: String(data.createdAt || new Date().toISOString()),
             };

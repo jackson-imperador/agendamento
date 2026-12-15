@@ -43,6 +43,7 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
   const [copiedPixKey, setCopiedPixKey] = useState(false);
   const [paymentDecision, setPaymentDecision] = useState<'paid_with_receipt' | 'not_paid' | null>(null);
   const [showPixCard, setShowPixCard] = useState(false);
+  const whatsappBannerRef = React.useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setCopiedMsg(false);
@@ -84,13 +85,14 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
 
   const ownerPhone = atelierConfig?.mainWhatsApp || atelierConfig?.phone || '(21) 97425-6339';
   const barberPhone = barber?.phone || ownerPhone;
-  const destination = atelierConfig?.whatsappDestination || 'owner';
+  const destination = atelierConfig?.whatsappDestination || 'barber';
 
-  // Determine main destination phone
-  const primaryPhone = destination === 'barber' ? barberPhone : ownerPhone;
+  // Determine main destination phone (prioritizing the selected professional's WhatsApp by default)
+  const primaryPhone = destination === 'owner' ? ownerPhone : barberPhone;
 
   const primaryWhatsappUrl = formatBarberWhatsAppUrl(primaryPhone, effectiveAppointment);
   const barberWhatsappUrl = formatBarberWhatsAppUrl(barberPhone, effectiveAppointment);
+  const ownerWhatsappUrl = formatBarberWhatsAppUrl(ownerPhone, effectiveAppointment);
 
   const hasSpecialFee = Boolean(appointment.specialDateFee && appointment.specialDateFee > 0);
   const baseServiceValue =
@@ -122,6 +124,9 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
       paymentType: defaultType,
       pixAmount: defaultPixAmt,
     });
+    setTimeout(() => {
+      whatsappBannerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }, 120);
   };
 
   const handleSelectNotPaid = () => {
@@ -132,6 +137,9 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
       paymentType: 'presencial',
       pixAmount: 0,
     });
+    setTimeout(() => {
+      whatsappBannerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }, 120);
   };
 
   return (
@@ -163,6 +171,10 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
             <p className="text-xs text-[#9CA3AF]">
               Horário <strong className="text-[#F3F4F6]">{appointment.time}</strong> reservado na agenda.
             </p>
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#142318] border border-[#25D366]/35 text-[10px] font-bold text-[#86efac]">
+              <span className="w-1.5 h-1.5 rounded-full bg-[#25D366] animate-pulse" />
+              <span>Alerta automático enviado no painel de {appointment.barberName} e ADM</span>
+            </div>
           </div>
 
           {/* Clean Appointment Details Card */}
@@ -402,7 +414,10 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
           )}
 
           {/* Direct WhatsApp Instant Dispatch Banner */}
-          <div className="p-4 rounded-xl bg-gradient-to-b from-[#142318] to-[#0c160f] border-2 border-[#25D366] text-xs space-y-3 shadow-[0_0_25px_rgba(37,211,102,0.15)] animate-in fade-in">
+          <div
+            ref={whatsappBannerRef}
+            className="p-4 rounded-xl bg-gradient-to-b from-[#142318] to-[#0c160f] border-2 border-[#25D366] text-xs space-y-3 shadow-[0_0_25px_rgba(37,211,102,0.15)] animate-in fade-in"
+          >
             <div className="flex items-center justify-between border-b border-[#25D366]/20 pb-2.5">
               <div className="flex items-center gap-2">
                 <span className="relative flex h-3 w-3">
@@ -410,7 +425,7 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
                   <span className="relative inline-flex rounded-full h-3 w-3 bg-[#25D366]"></span>
                 </span>
                 <strong className="text-[#86efac] font-black text-xs uppercase tracking-wide flex items-center gap-1.5">
-                  <span>Notificar no WhatsApp</span>
+                  <span>Confirmar no WhatsApp do Barbeiro</span>
                 </strong>
               </div>
               <span className="text-[10px] font-mono font-bold text-[#25D366] bg-[#25D366]/10 px-2 py-0.5 rounded border border-[#25D366]/30 flex items-center gap-1">
@@ -427,7 +442,9 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
                 </div>
                 <div>
                   <span className="text-[10px] uppercase font-bold text-[#9CA3AF] block">
-                    {destination === 'barber' ? `Barbeiro: ${appointment.barberName}` : 'WhatsApp do Agendamento'}
+                    {destination === 'owner'
+                      ? 'WhatsApp da Barbearia (Central)'
+                      : `Profissional: ${appointment.barberName}`}
                   </span>
                   <span className="text-xs text-[#25D366] font-mono font-bold flex items-center gap-1 mt-0.5">
                     <PhoneCall className="w-3.5 h-3.5" />
@@ -518,8 +535,8 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
                   <MessageCircle className="w-4 h-4 fill-current shrink-0" />
                   <span>
                     {resolvedDecision === 'paid_with_receipt'
-                      ? 'Abrir WhatsApp e Mandar Comprovante'
-                      : 'Abrir WhatsApp (Serviço Ainda Não Pago)'}
+                      ? `Confirmar e Mandar Comprovante p/ ${appointment.barberName.split(' ')[0]}`
+                      : `Confirmar Agendamento no WhatsApp de ${appointment.barberName.split(' ')[0]}`}
                   </span>
                   <ExternalLink className="w-3.5 h-3.5 opacity-70 shrink-0" />
                 </a>
@@ -533,6 +550,18 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
                   >
                     <Scissors className="w-3.5 h-3.5 text-[#25D366]" />
                     <span>Notificar também no WhatsApp de {appointment.barberName.split(' ')[0]} ({barber.phone})</span>
+                  </a>
+                )}
+
+                {destination === 'both' && primaryPhone !== ownerPhone && (
+                  <a
+                    href={ownerWhatsappUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full h-9 rounded-lg bg-[#0C0D0E] hover:bg-[#181a1c] text-[#A7F3D0] border border-[#25D366]/40 font-bold text-[11px] flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5 text-[#25D366]" />
+                    <span>Enviar também para a Recepção ({ownerPhone})</span>
                   </a>
                 )}
               </div>

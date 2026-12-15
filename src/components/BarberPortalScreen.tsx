@@ -30,6 +30,7 @@ import { validateAppointmentVipCoverage } from '../utils/vipValidation';
 import { VipValidationBadge } from './VipValidationBadge';
 import { ClientsTab } from './ClientsTab';
 import { compressImageFileToDataUrl } from '../utils/imageCompress';
+import { signInWithGoogle } from '../firebase';
 
 interface BarberPortalScreenProps {
   currentBarber: Barber;
@@ -60,6 +61,7 @@ interface BarberPortalScreenProps {
     imageUrl: string;
   }) => void;
   onOpenShareModal?: () => void;
+  isCloudConnected?: boolean;
 }
 
 export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
@@ -82,7 +84,8 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
   galleryItems = [],
   onAddGalleryItem,
   onSendClientPhoto,
-  onOpenShareModal
+  onOpenShareModal,
+  isCloudConnected = false
 }) => {
   const vipPlans = vipConfig?.plans && vipConfig.plans.length > 0 ? vipConfig.plans : DEFAULT_VIP_PLANS;
   const [activeTab, setActiveTab] = useState<'agenda' | 'chamadas' | 'financeiro' | 'horarios' | 'clientes'>('chamadas');
@@ -94,6 +97,14 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
     setTimeout(() => setToastMsg(null), 3000);
   };
 
+  const todayLocalStr = useMemo(() => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }, []);
+
   // Filter appointments for this specific master barber
   const myAppointments = useMemo(() => {
     return appointments.filter((a) => {
@@ -101,6 +112,16 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
       return matchBarber;
     });
   }, [appointments, currentBarber]);
+
+  const filteredMyAppointments = useMemo(() => {
+    if (dateFilter === 'today') {
+      return myAppointments.filter((a) => a.date === todayLocalStr);
+    }
+    if (dateFilter === 'upcoming') {
+      return myAppointments.filter((a) => a.date >= todayLocalStr && a.status !== 'cancelled');
+    }
+    return myAppointments;
+  }, [myAppointments, dateFilter, todayLocalStr]);
 
   // Notifications for this barber
   const myNotifications = useMemo(() => {
@@ -199,7 +220,7 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
     .reduce((sum, a) => sum + a.price, 0);
 
   // Personal Slot Blocking
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = todayLocalStr;
   const [selectedBlockDate, setSelectedBlockDate] = useState<string>(todayStr);
 
   const handleTogglePersonalBlock = (time: string, isBlocked: boolean) => {
@@ -263,7 +284,26 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-3 self-end sm:self-auto">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3 self-end sm:self-auto">
+            {!isCloudConnected && (
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await signInWithGoogle();
+                    notify('Nuvem conectada! Chamadas em tempo real ativadas.');
+                  } catch {
+                    notify('Não foi possível conectar o Google agora.');
+                  }
+                }}
+                className="h-9 px-3 rounded-lg bg-white hover:bg-gray-100 text-[#0C0D0E] text-xs font-black flex items-center gap-1.5 shadow-sm"
+                title="Conecte seu Google cadastrado para receber chamadas ao vivo de outros celulares"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-[#D97706]" />
+                <span>Ativar Tempo Real</span>
+              </button>
+            )}
+
             {onOpenShareModal && (
               <button
                 type="button"
@@ -495,8 +535,22 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
                             WhatsApp: {notif.clientPhone} · Reserva: #{notif.appointmentId}
                           </span>
 
-                          <div className="pt-1">
+                          <div className="pt-1 flex flex-wrap items-center gap-2">
                             <VipValidationBadge validation={notifVipValidation} compact />
+                            {!matchingAppt && (notif.clientPaymentChoice || notif.paymentSummary) && (
+                              <span
+                                className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
+                                  notif.clientPaymentChoice === 'paid_with_receipt'
+                                    ? 'text-[#86efac] bg-[#142318] border-[#25D366]/40'
+                                    : 'text-[#FDE68A] bg-[#221A10] border-[#F59E0B]/35'
+                                }`}
+                              >
+                                {notif.paymentSummary ||
+                                  (notif.clientPaymentChoice === 'paid_with_receipt'
+                                    ? '⚡ Cliente informou Pix PAGO · Conferir no Zap'
+                                    : '⏳ Cliente marcou: Ainda Não Pago')}
+                              </span>
+                            )}
                           </div>
 
                           {matchingAppt && (
@@ -601,14 +655,14 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
               </div>
             </div>
 
-            {myAppointments.length === 0 ? (
+            {filteredMyAppointments.length === 0 ? (
               <div className="p-12 text-center bg-[#151719] rounded-2xl border border-white/[0.06] text-[#9CA3AF]">
                 <Calendar className="w-10 h-10 mx-auto text-[#F59E0B]/40 mb-2" />
                 <p className="font-bold text-sm text-[#F3F4F6]">Nenhum horário agendado nesta visão.</p>
               </div>
             ) : (
               <div className="space-y-3">
-                {myAppointments.map((appt) => {
+                {filteredMyAppointments.map((appt) => {
                   const cleanPhone = appt.clientPhone.replace(/\D/g, '');
                   const fullPhone = cleanPhone.length <= 11 ? `55${cleanPhone}` : cleanPhone;
                   const zapMsg = `Olá ${appt.clientName}, tudo pronto para nosso atendimento na Barbearia IMPERADOR às ${appt.time}? Já deixei sua cadeira reservada!`;

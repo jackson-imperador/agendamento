@@ -22,7 +22,12 @@ import {
   Camera,
   Star,
   Sparkles,
-  Gift
+  Gift,
+  KeyRound,
+  Eye,
+  EyeOff,
+  Mail,
+  RefreshCw
 } from 'lucide-react';
 import { Appointment, BlockedClient, BlockReason, ClientUser, GalleryItem, VipSubscriber, VipSubscriptionPlan } from '../types';
 import { formatCurrencyBRL } from '../utils/formatters';
@@ -52,6 +57,10 @@ interface ClientsTabProps {
     title: string;
     imageUrl: string;
   }) => void;
+  onUpdateClientPassword?: (
+    client: { id?: string; name: string; phone: string; email?: string },
+    newPassword: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
 }
 
 interface ClientPhotoSummary {
@@ -63,10 +72,12 @@ interface ClientPhotoSummary {
 
 interface CustomerRecord {
   id: string;
+  rawClientId?: string;
   name: string;
   phone: string;
   cleanPhone: string;
   email?: string;
+  hasPassword?: boolean;
   isRegistered?: boolean;
   memberCode?: string;
   points: number;
@@ -96,7 +107,8 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
   galleryItems = [],
   onAddGalleryItem,
   onUpdateAppointments,
-  onSendClientPhoto
+  onSendClientPhoto,
+  onUpdateClientPassword
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [filter, setFilter] = useState<'all' | 'vip' | 'active' | 'blocked'>('all');
@@ -123,6 +135,17 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
   // History modal state
   const [viewingHistoryCustomer, setViewingHistoryCustomer] = useState<CustomerRecord | null>(null);
 
+  // Admin password reset modal state
+  const [passwordResetTarget, setPasswordResetTarget] = useState<CustomerRecord | null>(null);
+  const [newClientPassword, setNewClientPassword] = useState('');
+  const [showNewClientPassword, setShowNewClientPassword] = useState(true);
+  const [passwordResetBusy, setPasswordResetBusy] = useState(false);
+  const [passwordResetResult, setPasswordResetResult] = useState<{
+    ok: boolean;
+    message: string;
+    savedPass?: string;
+  } | null>(null);
+
   // Toast feedback
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const showToast = (msg: string) => {
@@ -130,15 +153,33 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
     setTimeout(() => setToastMessage(null), 3500);
   };
 
-  // Compile all unique customers from appointments + blocked clients
+  // Compile all unique customers from appointments + registered clients + blocked clients + VIP subscribers
   const customersList: CustomerRecord[] = useMemo(() => {
     const customerMap = new Map<string, CustomerRecord>();
 
+    const makeKey = (name?: string, phone?: string, email?: string) => {
+      const digits = (phone || '').replace(/\D/g, '');
+      if (digits.length >= 8) return digits.length >= 12 && digits.startsWith('55') ? digits.slice(2) : digits;
+      const cleanEmail = (email || '').trim().toLowerCase();
+      if (cleanEmail.includes('@')) return `email-${cleanEmail}`;
+      return `name-${(name || 'cliente').trim().toLowerCase().replace(/\s+/g, '-')}`;
+    };
+
+    const findExistingRecord = (name?: string, phone?: string, email?: string): CustomerRecord | undefined => {
+      const direct = customerMap.get(makeKey(name, phone, email));
+      if (direct) return direct;
+      const cleanEmail = (email || '').trim().toLowerCase();
+      for (const rec of customerMap.values()) {
+        if (phone && rec.phone && phonesMatch(rec.phone, phone)) return rec;
+        if (cleanEmail && rec.email && rec.email.trim().toLowerCase() === cleanEmail) return rec;
+      }
+      return undefined;
+    };
+
     // 1. Process all appointments
     appointments.forEach((appt) => {
-      const cleanPhone = (appt.clientPhone || '').replace(/\D/g, '') || `name-${appt.clientName.toLowerCase().replace(/\s+/g, '-')}`;
-      
-      const existing = customerMap.get(cleanPhone);
+      const cleanPhone = makeKey(appt.clientName, appt.clientPhone);
+      const existing = findExistingRecord(appt.clientName, appt.clientPhone);
       const isCompleted = appt.status === 'completed';
       const isCancelled = appt.status === 'cancelled';
       const apptSpent = isCompleted ? appt.price : 0;
@@ -172,21 +213,25 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
 
     // 2. Incorporate registered clients (even before their first appointment)
     registeredClients.forEach((client) => {
-      const cleanPhone = (client.phone || '').replace(/\D/g, '') || `name-${client.name.toLowerCase().replace(/\s+/g, '-')}`;
-      const existing = customerMap.get(cleanPhone);
+      const cleanPhone = makeKey(client.name, client.phone, client.email);
+      const existing = findExistingRecord(client.name, client.phone, client.email);
 
       if (existing) {
+        existing.rawClientId = client.id;
         existing.isRegistered = true;
         existing.memberCode = client.memberCode;
         existing.email = existing.email || client.email;
-        existing.points = client.points || 0;
+        existing.hasPassword = Boolean(client.password);
+        existing.points = Math.max(existing.points || 0, client.points || 0);
       } else {
         customerMap.set(cleanPhone, {
           id: `cust-reg-${client.id}`,
+          rawClientId: client.id,
           name: client.name,
           phone: client.phone,
           cleanPhone,
           email: client.email,
+          hasPassword: Boolean(client.password),
           isRegistered: true,
           memberCode: client.memberCode,
           points: client.points || 0,
@@ -203,8 +248,8 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
 
     // 3. Incorporate blocked clients (even if they don't have appointments recorded)
     blockedClients.forEach((blocked) => {
-      const cleanPhone = (blocked.phone || '').replace(/\D/g, '') || `name-${blocked.name.toLowerCase().replace(/\s+/g, '-')}`;
-      const existing = customerMap.get(cleanPhone);
+      const cleanPhone = makeKey(blocked.name, blocked.phone, blocked.email);
+      const existing = findExistingRecord(blocked.name, blocked.phone, blocked.email);
 
       if (existing) {
         existing.isBlocked = true;
@@ -232,16 +277,8 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
     // 3b. Incorporate active manual/paid VIP subscribers even if no booking exists yet
     vipSubscribers.forEach((sub) => {
       if (sub.status !== 'active') return;
-      const cleanPhone = (sub.clientPhone || '').replace(/\D/g, '') || `name-${sub.clientName.toLowerCase().replace(/\s+/g, '-')}`;
-      let existing = customerMap.get(cleanPhone);
-      if (!existing && cleanPhone.length >= 8) {
-        for (const rec of customerMap.values()) {
-          if (phonesMatch(rec.phone, sub.clientPhone)) {
-            existing = rec;
-            break;
-          }
-        }
-      }
+      const cleanPhone = makeKey(sub.clientName, sub.clientPhone, sub.clientEmail);
+      const existing = findExistingRecord(sub.clientName, sub.clientPhone, sub.clientEmail);
       if (existing) {
         if (!existing.email && sub.clientEmail) existing.email = sub.clientEmail;
       } else {
@@ -301,6 +338,18 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
     });
   }, [appointments, blockedClients, registeredClients, galleryItems, vipSubscribers]);
 
+  const findVipSubForCustomer = (c: CustomerRecord) => {
+    const byPhoneOrName = findClientVipSubscription(c.name, c.phone, vipSubscribers);
+    if (byPhoneOrName) return byPhoneOrName;
+    const cleanEmail = (c.email || '').trim().toLowerCase();
+    if (!cleanEmail) return undefined;
+    return vipSubscribers.find(
+      (s) =>
+        s.status === 'active' &&
+        Boolean(s.clientEmail && s.clientEmail.trim().toLowerCase() === cleanEmail)
+    );
+  };
+
   // Filtered customers
   const filteredCustomers = useMemo(() => {
     return customersList.filter((c) => {
@@ -315,7 +364,7 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
       if (!matchesSearch) return false;
 
       // Status Filter
-      if (filter === 'vip') return Boolean(findClientVipSubscription(c.name, c.phone, vipSubscribers));
+      if (filter === 'vip') return Boolean(findVipSubForCustomer(c));
       if (filter === 'active') return !c.isBlocked;
       if (filter === 'blocked') return c.isBlocked;
       return true;
@@ -326,7 +375,7 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
   const totalCount = customersList.length;
   const blockedCount = customersList.filter((c) => c.isBlocked).length;
   const activeCount = totalCount - blockedCount;
-  const vipCount = customersList.filter((c) => Boolean(findClientVipSubscription(c.name, c.phone, vipSubscribers))).length;
+  const vipCount = customersList.filter((c) => Boolean(findVipSubForCustomer(c))).length;
   const totalRevenueAll = customersList.reduce((acc, c) => acc + c.totalSpent, 0);
 
   // Handlers
@@ -739,7 +788,7 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
             const waLink = `https://wa.me/${fullWaPhone}?text=${encodeURIComponent(`Olá, ${cust.name}! Tudo bem? Entramos em contato da Barbearia IMPERADOR.`)}`;
             const ReasonIcon = cust.blockInfo ? getReasonIcon(cust.blockInfo.reason) : AlertOctagon;
 
-            const activeVipSub = findClientVipSubscription(cust.name, cust.phone, vipSubscribers);
+            const activeVipSub = findVipSubForCustomer(cust);
             const activeVipPlan = activeVipSub
               ? vipPlans.find((p) => p.id.toLowerCase() === activeVipSub.planId.toLowerCase())
               : undefined;
@@ -841,11 +890,17 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
                         )}
                       </div>
 
-                      {/* Phone + WhatsApp button */}
-                      <div className="flex flex-wrap items-center gap-3 text-xs">
+                      {/* Phone + Email + WhatsApp button */}
+                      <div className="flex flex-wrap items-center gap-2.5 text-xs">
                         <span className="font-mono text-[#9CA3AF] font-bold">
                           {cust.phone || 'Sem telefone informado'}
                         </span>
+                        {cust.email && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-mono text-[#d8c3ad] bg-white/5 px-2 py-0.5 rounded border border-white/10">
+                            <Mail className="w-3 h-3 text-[#F59E0B]" />
+                            <span>{cust.email}</span>
+                          </span>
+                        )}
                         {cleanPhoneDigits && (
                           <a
                             href={waLink}
@@ -1013,6 +1068,23 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
                       >
                         <History className="w-3.5 h-3.5 text-[#F59E0B]" />
                         <span>Histórico ({cust.history.length})</span>
+                      </button>
+                    )}
+
+                    {userRole === 'admin' && onUpdateClientPassword && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPasswordResetTarget(cust);
+                          setNewClientPassword('');
+                          setShowNewClientPassword(true);
+                          setPasswordResetResult(null);
+                        }}
+                        className="h-9 px-3 rounded-lg bg-[#1D2125] hover:bg-[#262b30] text-[#FBBF24] border border-[#F59E0B]/35 text-xs font-bold flex items-center gap-1.5 transition-all active:scale-95"
+                        title="Alterar ou recuperar a senha de acesso deste cliente"
+                      >
+                        <KeyRound className="w-3.5 h-3.5 text-[#F59E0B]" />
+                        <span>Alterar / Recuperar Senha</span>
                       </button>
                     )}
 
@@ -1545,6 +1617,198 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({
           </div>
         </div>
       )}
+
+      {/* ========================================================================= */}
+      {/* MODAL: ALTERAR / RECUPERAR SENHA DO CLIENTE (ADMIN)                       */}
+      {/* ========================================================================= */}
+      {passwordResetTarget && onUpdateClientPassword && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200">
+          <div className="relative w-full max-w-md rounded-2xl bg-[#151719] border border-[#F59E0B]/50 p-5 sm:p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-white/[0.08] pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-[#F59E0B]/15 border border-[#F59E0B]/40 flex items-center justify-center text-[#F59E0B]">
+                  <KeyRound className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-[#F3F4F6]">
+                    Alterar / Recuperar Senha
+                  </h3>
+                  <span className="text-xs text-[#9CA3AF] block">
+                    {passwordResetTarget.name}
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPasswordResetTarget(null)}
+                className="w-8 h-8 rounded-full bg-[#1D2125] text-[#9CA3AF] hover:text-[#F3F4F6] flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3 rounded-xl bg-[#0C0D0E] border border-white/10 text-xs space-y-1">
+              {passwordResetTarget.phone && (
+                <div className="flex justify-between">
+                  <span className="text-[#9CA3AF]">Celular / WhatsApp:</span>
+                  <strong className="font-mono text-[#F3F4F6]">{passwordResetTarget.phone}</strong>
+                </div>
+              )}
+              {passwordResetTarget.email && (
+                <div className="flex justify-between">
+                  <span className="text-[#9CA3AF]">E-mail:</span>
+                  <strong className="font-mono text-[#d8c3ad]">{passwordResetTarget.email}</strong>
+                </div>
+              )}
+              {passwordResetTarget.memberCode && (
+                <div className="flex justify-between">
+                  <span className="text-[#9CA3AF]">Código:</span>
+                  <strong className="font-mono text-[#FBBF24]">#{passwordResetTarget.memberCode}</strong>
+                </div>
+              )}
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (newClientPassword.trim().length < 4) {
+                  setPasswordResetResult({
+                    ok: false,
+                    message: 'Digite uma nova senha com pelo menos 4 caracteres ou números.'
+                  });
+                  return;
+                }
+                setPasswordResetBusy(true);
+                setPasswordResetResult(null);
+                try {
+                  const res = await onUpdateClientPassword(
+                    {
+                      id: passwordResetTarget.rawClientId,
+                      name: passwordResetTarget.name,
+                      phone: passwordResetTarget.phone,
+                      email: passwordResetTarget.email
+                    },
+                    newClientPassword.trim()
+                  );
+                  if (res && res.ok === false) {
+                    setPasswordResetResult({
+                      ok: false,
+                      message: res.error || 'Não foi possível salvar a nova senha.'
+                    });
+                  } else {
+                    const saved = newClientPassword.trim();
+                    setPasswordResetResult({
+                      ok: true,
+                      savedPass: saved,
+                      message:
+                        res && res.error
+                          ? res.error
+                          : `Nova senha salva e sincronizada! ${passwordResetTarget.name} já pode entrar em qualquer celular.`
+                    });
+                    showToast(`Senha de ${passwordResetTarget.name} atualizada!`);
+                  }
+                } finally {
+                  setPasswordResetBusy(false);
+                }
+              }}
+              className="space-y-3 text-xs"
+            >
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-[#F59E0B]">
+                    Nova Senha do Cliente *
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const pin = String(Math.floor(1000 + Math.random() * 9000));
+                      setNewClientPassword(pin);
+                      setShowNewClientPassword(true);
+                    }}
+                    className="text-[10px] font-bold text-[#86efac] hover:underline flex items-center gap-1"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>Gerar PIN 4 dígitos</span>
+                  </button>
+                </div>
+
+                <div className="relative">
+                  <input
+                    type={showNewClientPassword ? 'text' : 'password'}
+                    required
+                    minLength={4}
+                    value={newClientPassword}
+                    onChange={(e) => setNewClientPassword(e.target.value)}
+                    placeholder="Ex: 1234 ou senha nova"
+                    className="w-full h-11 pl-3 pr-10 bg-[#0C0D0E] border border-white/15 rounded-xl text-sm font-mono text-[#F3F4F6] focus:border-[#F59E0B] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNewClientPassword((s) => !s)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-[#9CA3AF] hover:text-[#F3F4F6]"
+                  >
+                    {showNewClientPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+                <span className="text-[10px] text-[#9CA3AF] block mt-1">
+                  Ao salvar, o cliente consegue entrar imediatamente pelo Celular ou E-mail com esta nova senha.
+                </span>
+              </div>
+
+              {passwordResetResult && (
+                <div
+                  className={`p-3 rounded-xl border text-xs space-y-2 ${
+                    passwordResetResult.ok
+                      ? 'bg-[#142318] border-[#25D366]/40 text-[#86efac]'
+                      : 'bg-[#2A1715] border-[#EF4444]/40 text-[#ffb4ab]'
+                  }`}
+                >
+                  <p className="font-bold leading-relaxed">{passwordResetResult.message}</p>
+                  {passwordResetResult.ok &&
+                    passwordResetResult.savedPass &&
+                    passwordResetTarget.phone.replace(/\D/g, '').length >= 8 && (
+                      <a
+                        href={`https://wa.me/${(() => {
+                          const d = passwordResetTarget.phone.replace(/\D/g, '');
+                          return d.length <= 11 ? `55${d}` : d;
+                        })()}?text=${encodeURIComponent(
+                          `Olá ${passwordResetTarget.name}! Sua nova senha de acesso na Barbearia IMPERADOR foi definida como: ${passwordResetResult.savedPass}\n\nVocê já pode entrar usando seu celular (${passwordResetTarget.phone})${
+                            passwordResetTarget.email ? ` ou e-mail (${passwordResetTarget.email})` : ''
+                          } e essa nova senha.`
+                        )}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="w-full py-2 px-3 rounded-lg bg-[#25D366] hover:bg-[#20ba59] text-[#0C0D0E] font-black text-[11px] uppercase tracking-wider flex items-center justify-center gap-1.5 shadow-md"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5 fill-current" />
+                        <span>Enviar Nova Senha no WhatsApp</span>
+                      </a>
+                    )}
+                </div>
+              )}
+
+              <div className="pt-2 border-t border-white/[0.08] flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPasswordResetTarget(null)}
+                  className="px-4 py-2 text-xs text-[#9CA3AF] hover:text-[#F3F4F6]"
+                >
+                  Fechar
+                </button>
+                <button
+                  type="submit"
+                  disabled={passwordResetBusy}
+                  className="px-5 py-2.5 bg-[#F59E0B] hover:bg-[#D97706] disabled:opacity-60 text-[#0C0D0E] font-black text-xs uppercase tracking-wider rounded-xl flex items-center gap-1.5 shadow-lg"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>{passwordResetBusy ? 'Salvando...' : 'Salvar Nova Senha'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
+

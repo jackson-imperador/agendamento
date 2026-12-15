@@ -8,6 +8,10 @@ import { VipValidationBadge } from './VipValidationBadge';
 import { PixPaymentCard } from './PixPaymentCard';
 import { PixConfig, DEFAULT_PIX_CONFIG, getSpecialDateFeeForDate } from '../utils/pix';
 import { QrCode, Mail } from 'lucide-react';
+import {
+  findClientByCredentialsInCloud,
+  getClientPrimaryCloudId,
+} from '../services/firestoreSync';
 
 interface BookingWizardProps {
   preselectedBarberId?: string;
@@ -33,6 +37,7 @@ interface BookingWizardProps {
   blockedClients?: BlockedClient[];
   vipSubscribers?: VipSubscriber[];
   vipConfig?: VipClubConfig;
+  shopWhatsApp?: string;
 }
 
 export const BookingWizard: React.FC<BookingWizardProps> = ({
@@ -58,7 +63,8 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   pixConfig = DEFAULT_PIX_CONFIG,
   blockedClients = [],
   vipSubscribers = [],
-  vipConfig
+  vipConfig,
+  shopWhatsApp = '(21) 97425-6339',
 }) => {
   const wizardCardRef = useRef<HTMLDivElement | null>(null);
 
@@ -275,6 +281,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   const [quickPassword, setQuickPassword] = useState('');
   const [showQuickPassword, setShowQuickPassword] = useState(false);
   const [quickAuthError, setQuickAuthError] = useState<string | null>(null);
+  const [quickAuthBusy, setQuickAuthBusy] = useState(false);
 
   useEffect(() => {
     if (currentUser) {
@@ -285,16 +292,20 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
     }
   }, [currentUser]);
 
-  // Check if client is restricted/blocked by phone or name
+  // Check if client is restricted/blocked by phone, email or name
   const isClientBlocked = useMemo(() => {
     if (!blockedClients || blockedClients.length === 0) return null;
     const cleanPhone = (clientPhone || '').replace(/\D/g, '');
+    const cleanEmail = (clientEmail || '').trim().toLowerCase();
     const cleanName = (clientName || '').trim().toLowerCase();
 
     return (
       blockedClients.find((b) => {
-        const bClean = b.phone.replace(/\D/g, '');
+        const bClean = (b.phone || '').replace(/\D/g, '');
         if (bClean && cleanPhone && (bClean === cleanPhone || bClean.endsWith(cleanPhone) || cleanPhone.endsWith(bClean))) {
+          return true;
+        }
+        if (b.email && cleanEmail && b.email.trim().toLowerCase() === cleanEmail) {
           return true;
         }
         if (b.name && cleanName && b.name.trim().toLowerCase() === cleanName) {
@@ -303,7 +314,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
         return false;
       }) || null
     );
-  }, [blockedClients, clientPhone, clientName]);
+  }, [blockedClients, clientPhone, clientEmail, clientName]);
 
   const bookingVipValidation = useMemo(() => {
     return validateAppointmentVipCoverage(
@@ -384,7 +395,16 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
     }
   };
 
-  const handleQuickRegister = () => {
+  const buildQuickForgotPasswordUrl = () => {
+    const cleanShopPhone = (shopWhatsApp || '(21) 97425-6339').replace(/\D/g, '');
+    const fullPhone = cleanShopPhone.length <= 11 ? `55${cleanShopPhone}` : cleanShopPhone;
+    const identifier = clientPhone.trim() || clientEmail.trim() || 'meu cadastro';
+    const msg = `Olá! Esqueci minha senha de acesso na Barbearia IMPERADOR (${identifier}). Pode definir uma nova senha no painel ADM pra mim?`;
+    return `https://wa.me/${fullPhone}?text=${encodeURIComponent(msg)}`;
+  };
+
+  const handleQuickRegister = async () => {
+    if (quickAuthBusy) return;
     setQuickAuthError(null);
     const cleanName = clientName.trim();
     const rawPhone = clientPhone.trim();
@@ -415,41 +435,80 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
       return;
     }
 
-    const existingMatch = registeredClients.find(
-      (c) =>
-        (hasValidPhone && phonesMatch(c.phone, rawPhone)) ||
-        (hasValidEmail && c.email && c.email.trim().toLowerCase() === cleanEmail)
-    );
-    const formattedPhone = hasValidPhone ? formatBrazilPhone(rawPhone) || rawPhone : '';
-    const userToAuth: ClientUser = existingMatch
-      ? {
-          ...existingMatch,
-          name: cleanName,
-          phone: formattedPhone || existingMatch.phone,
-          email: hasValidEmail ? cleanEmail : existingMatch.email,
-          password: cleanPass
-        }
-      : {
-          id: `usr-${Date.now()}`,
-          name: cleanName,
-          email: hasValidEmail ? cleanEmail : '',
-          phone: formattedPhone,
-          password: cleanPass,
-          memberCode: `IMP-${Math.floor(1000 + Math.random() * 9000)}`,
-          tier: 'Cliente Cadastrado',
-          points: 0,
-          joinedDate: new Intl.DateTimeFormat('pt-BR', { month: 'long', year: 'numeric' }).format(new Date())
-        };
+    setQuickAuthBusy(true);
+    try {
+      const localMatch = registeredClients.find(
+        (c) =>
+          (hasValidPhone && phonesMatch(c.phone, rawPhone)) ||
+          (hasValidEmail && c.email && c.email.trim().toLowerCase() === cleanEmail)
+      );
+      const cloudMatch = await findClientByCredentialsInCloud({
+        phone: hasValidPhone ? rawPhone : undefined,
+        email: hasValidEmail ? cleanEmail : undefined,
+      });
+      const existingMatch = cloudMatch || localMatch || null;
 
-    setQuickPassword('');
-    if (onQuickClientAuth) {
-      onQuickClientAuth(userToAuth);
-    } else if (onOpenAuthModal) {
-      onOpenAuthModal();
+      if (existingMatch && existingMatch.password) {
+        if (cleanPass === existingMatch.password) {
+          setQuickPassword('');
+          onQuickClientAuth?.({
+            ...existingMatch,
+            name: cleanName || existingMatch.name,
+            phone: hasValidPhone ? formatBrazilPhone(rawPhone) || rawPhone : existingMatch.phone,
+            email: hasValidEmail ? cleanEmail : existingMatch.email,
+          });
+          return;
+        }
+        setQuickAuthError(
+          'Este celular ou e-mail já tem cadastro. Toque em "Já Tenho Cadastro" ao lado para entrar.'
+        );
+        setQuickAuthTab('login');
+        return;
+      }
+
+      const formattedPhone = hasValidPhone ? formatBrazilPhone(rawPhone) || rawPhone : existingMatch?.phone || '';
+      const finalEmail = hasValidEmail ? cleanEmail : existingMatch?.email || '';
+      const deterministicId = getClientPrimaryCloudId({
+        id: existingMatch?.id,
+        phone: formattedPhone,
+        email: finalEmail,
+        name: cleanName,
+      });
+
+      const userToAuth: ClientUser = existingMatch
+        ? {
+            ...existingMatch,
+            id: deterministicId,
+            name: cleanName,
+            phone: formattedPhone,
+            email: finalEmail,
+            password: cleanPass,
+          }
+        : {
+            id: deterministicId,
+            name: cleanName,
+            email: finalEmail,
+            phone: formattedPhone,
+            password: cleanPass,
+            memberCode: `IMP-${Math.floor(1000 + Math.random() * 9000)}`,
+            tier: 'Cliente Cadastrado',
+            points: 0,
+            joinedDate: new Intl.DateTimeFormat('pt-BR', { month: 'long', year: 'numeric' }).format(new Date()),
+          };
+
+      setQuickPassword('');
+      if (onQuickClientAuth) {
+        onQuickClientAuth(userToAuth);
+      } else if (onOpenAuthModal) {
+        onOpenAuthModal();
+      }
+    } finally {
+      setQuickAuthBusy(false);
     }
   };
 
-  const handleQuickLogin = () => {
+  const handleQuickLogin = async () => {
+    if (quickAuthBusy) return;
     setQuickAuthError(null);
     const rawIdentifier = clientPhone.trim();
     const isEmailAttempt = rawIdentifier.includes('@');
@@ -466,39 +525,59 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
       return;
     }
 
-    const allKnownClients = [
-      ...registeredClients,
-      ...(registeredClients.some((c) => c.id === INITIAL_CLIENT_USER.id) ? [] : [INITIAL_CLIENT_USER])
-    ];
-    const matched = allKnownClients.find(
-      (c) =>
-        (cleanPhone && phonesMatch(c.phone, cleanPhone)) ||
-        (cleanEmail && c.email && c.email.trim().toLowerCase() === cleanEmail)
-    );
+    setQuickAuthBusy(true);
+    try {
+      const allKnownClients = [
+        ...registeredClients,
+        ...(registeredClients.some((c) => c.id === INITIAL_CLIENT_USER.id) ? [] : [INITIAL_CLIENT_USER]),
+      ];
+      const localMatched = allKnownClients.find(
+        (c) =>
+          (cleanPhone && phonesMatch(c.phone, cleanPhone)) ||
+          (cleanEmail && c.email && c.email.trim().toLowerCase() === cleanEmail)
+      );
+      const cloudMatched = await findClientByCredentialsInCloud({
+        phone: cleanPhone || undefined,
+        email: cleanEmail || undefined,
+      });
 
-    if (!matched) {
-      setQuickAuthError('Cadastro ainda não encontrado. Toque em "Novo Cliente" ao lado para cadastrar em segundos.');
-      return;
-    }
+      const matched: ClientUser | null = cloudMatched
+        ? {
+            ...(localMatched || cloudMatched),
+            ...cloudMatched,
+            password: cloudMatched.password || localMatched?.password,
+          }
+        : localMatched || null;
 
-    if (matched.password) {
-      if (!cleanPass) {
-        setQuickAuthError('Digite sua senha de acesso para entrar.');
+      if (!matched) {
+        setQuickAuthError('Cadastro ainda não encontrado. Toque em "Novo Cliente" ao lado para cadastrar em segundos.');
         return;
       }
-      if (cleanPass !== matched.password) {
-        setQuickAuthError('Senha incorreta. Confira sua senha ou altere após entrar.');
+
+      if (matched.password) {
+        if (!cleanPass) {
+          setQuickAuthError('Digite sua senha de acesso para entrar.');
+          return;
+        }
+        if (cleanPass !== matched.password) {
+          setQuickAuthError('Senha incorreta. Confira ou peça nova senha no WhatsApp abaixo.');
+          return;
+        }
+      } else if (cleanPass.length > 0 && cleanPass.length < 4) {
+        setQuickAuthError('Crie uma senha com pelo menos 4 dígitos para proteger sua conta.');
         return;
       }
-    }
 
-    const userToAuth =
-      !matched.password && cleanPass.length >= 4 ? { ...matched, password: cleanPass } : matched;
-    setQuickPassword('');
-    if (onQuickClientAuth) {
-      onQuickClientAuth(userToAuth);
-    } else if (onOpenAuthModal) {
-      onOpenAuthModal();
+      const userToAuth =
+        !matched.password && cleanPass.length >= 4 ? { ...matched, password: cleanPass } : matched;
+      setQuickPassword('');
+      if (onQuickClientAuth) {
+        onQuickClientAuth(userToAuth);
+      } else if (onOpenAuthModal) {
+        onOpenAuthModal();
+      }
+    } finally {
+      setQuickAuthBusy(false);
     }
   };
 
@@ -1638,10 +1717,11 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                           </span>
                           <button
                             type="button"
+                            disabled={quickAuthBusy}
                             onClick={handleQuickRegister}
-                            className="w-full sm:w-auto px-5 h-[44px] bg-[#F59E0B] hover:bg-[#D97706] text-[#0C0D0E] font-black text-xs uppercase tracking-wider rounded-lg transition-all shadow-[0_6px_18px_rgba(245,158,11,0.22)] flex items-center justify-center gap-1.5"
+                            className="w-full sm:w-auto px-5 h-[44px] bg-[#F59E0B] hover:bg-[#D97706] text-[#0C0D0E] font-black text-xs uppercase tracking-wider rounded-lg transition-all shadow-[0_6px_18px_rgba(245,158,11,0.22)] flex items-center justify-center gap-1.5 disabled:opacity-60"
                           >
-                            <span>Concluir Cadastro e Liberar</span>
+                            <span>{quickAuthBusy ? 'Verificando...' : 'Concluir Cadastro e Liberar'}</span>
                             <ArrowRight className="w-4 h-4" />
                           </button>
                         </div>
@@ -1708,13 +1788,22 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                           </div>
                         </div>
 
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-end gap-2.5">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                          <a
+                            href={buildQuickForgotPasswordUrl()}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-[11px] font-bold text-[#FBBF24] hover:underline"
+                          >
+                            Esqueceu a senha? Pedir nova ao barbeiro →
+                          </a>
                           <button
                             type="button"
+                            disabled={quickAuthBusy}
                             onClick={handleQuickLogin}
-                            className="w-full sm:w-auto px-5 h-[46px] bg-[#F59E0B] hover:bg-[#D97706] text-[#0C0D0E] font-black text-xs uppercase tracking-wider rounded-lg transition-all shadow-[0_6px_18px_rgba(245,158,11,0.22)] flex items-center justify-center gap-1.5 shrink-0"
+                            className="w-full sm:w-auto px-5 h-[46px] bg-[#F59E0B] hover:bg-[#D97706] text-[#0C0D0E] font-black text-xs uppercase tracking-wider rounded-lg transition-all shadow-[0_6px_18px_rgba(245,158,11,0.22)] flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-60"
                           >
-                            <span>Entrar Rápido</span>
+                            <span>{quickAuthBusy ? 'Verificando...' : 'Entrar Rápido'}</span>
                             <ArrowRight className="w-4 h-4" />
                           </button>
                         </div>

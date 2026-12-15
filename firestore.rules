@@ -53,6 +53,15 @@ service cloud.firestore {
         && arr[0].size() <= 180;
     }
 
+    function isValidClientCloudId(id) {
+      return isValidId(id) && id.matches('^cli_(p|e)_[a-zA-Z0-9_\\-]+$');
+    }
+
+    function hasExistingClientDoc(clientId) {
+      return isValidClientCloudId(clientId)
+        && exists(/databases/$(database)/documents/clients/$(clientId));
+    }
+
     // 3. Validation Blueprints
     function isValidPublicStorefrontDoc(data) {
       return data.keys().hasAll(['docType', 'serverUpdatedAt'])
@@ -119,6 +128,7 @@ service cloud.firestore {
           'name',
           'email',
           'phone',
+          'password',
           'memberCode',
           'tier',
           'points',
@@ -132,12 +142,21 @@ service cloud.firestore {
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
         && data.email is string && data.email.size() <= 180
         && data.phone is string && data.phone.size() <= 40
+        && (!('password' in data) || (data.password is string && data.password.size() <= 100))
         && data.memberCode is string && data.memberCode.size() >= 2 && data.memberCode.size() <= 32
         && data.tier is string && data.tier in ['Cliente Cadastrado', 'Membro Prata', 'Membro Ouro', 'Clube Black Imperial']
         && data.points is number && data.points >= 0 && data.points <= 1000000
         && data.joinedDate is string && data.joinedDate.size() <= 40
         && isValidStaffEmails(data.staffEmails)
         && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidClientLookup(data) {
+      return data.keys().hasAll(['id', 'clientId', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['id', 'clientId', 'serverUpdatedAt'])
+        && isValidId(data.id)
+        && isValidClientCloudId(data.clientId)
         && data.serverUpdatedAt is timestamp;
     }
 
@@ -351,6 +370,8 @@ service cloud.firestore {
           'dateFormatted',
           'time',
           'price',
+          'clientPaymentChoice',
+          'paymentSummary',
           'read',
           'createdAt',
           'serverCreatedAt',
@@ -368,6 +389,8 @@ service cloud.firestore {
         && data.dateFormatted is string && data.dateFormatted.size() <= 40
         && data.time is string && data.time.size() <= 20
         && data.price is number && data.price >= 0 && data.price <= 50000
+        && (!('clientPaymentChoice' in data) || (data.clientPaymentChoice is string && data.clientPaymentChoice in ['paid_with_receipt', 'not_paid']))
+        && (!('paymentSummary' in data) || (data.paymentSummary is string && data.paymentSummary.size() <= 160))
         && data.read is bool
         && data.createdAt is string && data.createdAt.size() <= 60
         && data.serverCreatedAt is timestamp
@@ -430,16 +453,14 @@ service cloud.firestore {
         && (
           isAdmin()
           || (
-            isVerifiedUser()
-            && docId == 'schedule'
+            docId == 'schedule'
             && incoming().docType == 'schedule'
             && incoming().keys().hasOnly(['docType', 'bookedSlotKeys', 'serverUpdatedAt'])
             && 'bookedSlotKeys' in incoming()
             && incoming().bookedSlotKeys.size() <= 1
           )
         );
-      allow update: if isVerifiedUser()
-        && isValidId(docId)
+      allow update: if isValidId(docId)
         && docId in ['catalog', 'services', 'gallery', 'courses', 'pix', 'schedule']
         && isValidPublicStorefrontDoc(incoming())
         && incoming().docType == existing().docType
@@ -473,11 +494,16 @@ service cloud.firestore {
 
     match /clients/{clientId} {
       allow get: if isValidId(clientId)
-        && isVerifiedUser()
         && (
           isAdmin()
-          || existing().ownerUid == request.auth.uid
-          || request.auth.token.email.lower() in existing().staffEmails
+          || (
+            isVerifiedUser()
+            && (
+              existing().ownerUid == request.auth.uid
+              || request.auth.token.email.lower() in existing().staffEmails
+            )
+          )
+          || isValidClientCloudId(clientId)
         );
       allow list: if isVerifiedUser()
         && (
@@ -485,8 +511,7 @@ service cloud.firestore {
           || resource.data.ownerUid == request.auth.uid
           || request.auth.token.email.lower() in resource.data.staffEmails
         );
-      allow create: if isVerifiedUser()
-        && isValidId(clientId)
+      allow create: if isValidId(clientId)
         && isValidClientProfile(incoming())
         && incoming().id == clientId
         && incoming().serverCreatedAt == request.time
@@ -494,14 +519,20 @@ service cloud.firestore {
         && (
           isAdmin()
           || (
-            incoming().ownerUid == request.auth.uid
+            isVerifiedUser()
+            && incoming().ownerUid == request.auth.uid
             && clientId == request.auth.uid
             && incoming().tier == 'Cliente Cadastrado'
             && incoming().points == 0
           )
+          || (
+            isValidClientCloudId(clientId)
+            && incoming().ownerUid == clientId
+            && incoming().tier == 'Cliente Cadastrado'
+            && incoming().points == 0
+          )
         );
-      allow update: if isVerifiedUser()
-        && isValidId(clientId)
+      allow update: if isValidId(clientId)
         && isValidClientProfile(incoming())
         && incoming().id == existing().id
         && incoming().ownerUid == existing().ownerUid
@@ -510,12 +541,18 @@ service cloud.firestore {
         && (
           isAdmin()
           || (
-            existing().ownerUid == request.auth.uid
+            isVerifiedUser()
+            && existing().ownerUid == request.auth.uid
             && incoming().tier == existing().tier
             && (
               (
                 incoming().points == existing().points
-                && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'email', 'serverUpdatedAt'])
+                && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'email', 'password', 'serverUpdatedAt'])
+                && (
+                  !('password' in existing())
+                  || existing().password == ''
+                  || ('password' in incoming() && incoming().password == existing().password)
+                )
               )
               || (
                 incoming().points >= existing().points
@@ -525,20 +562,110 @@ service cloud.firestore {
             )
           )
           || (
-            request.auth.token.email.lower() in existing().staffEmails
+            isVerifiedUser()
+            && request.auth.token.email.lower() in existing().staffEmails
             && incoming().diff(existing()).affectedKeys().hasOnly(['tier', 'points', 'serverUpdatedAt'])
           )
+          || (
+            isValidClientCloudId(clientId)
+            && existing().ownerUid == clientId
+            && incoming().tier == existing().tier
+            && (
+              (
+                incoming().points == existing().points
+                && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'email', 'password', 'staffEmails', 'serverUpdatedAt'])
+                && (
+                  !('password' in existing())
+                  || existing().password == ''
+                  || ('password' in incoming() && incoming().password == existing().password)
+                )
+              )
+              || (
+                incoming().points >= existing().points
+                && incoming().points <= existing().points + 1000
+                && incoming().diff(existing()).affectedKeys().hasOnly(['points', 'serverUpdatedAt'])
+              )
+            )
+          )
         );
+      allow delete: if isAdmin();
+
+      match /my_appointments/{appointmentId} {
+        allow get: if isValidClientCloudId(clientId) && isValidId(appointmentId);
+        allow list: if isValidClientCloudId(clientId);
+        allow create: if isValidClientCloudId(clientId)
+          && isValidId(appointmentId)
+          && isValidAppointment(incoming())
+          && incoming().id == appointmentId
+          && incoming().ownerUid == clientId
+          && incoming().serverCreatedAt == request.time
+          && incoming().serverUpdatedAt == request.time
+          && (
+            isAdmin()
+            || (
+              incoming().status == 'confirmed'
+              && hasExistingClientDoc(clientId)
+            )
+          );
+        allow update: if isValidClientCloudId(clientId)
+          && isValidId(appointmentId)
+          && isValidAppointment(incoming())
+          && incoming().id == existing().id
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().serverCreatedAt == existing().serverCreatedAt
+          && incoming().serverUpdatedAt == request.time
+          && (
+            isAdmin()
+            || (
+              existing().status != 'cancelled'
+              && (
+                (
+                  isVerifiedUser()
+                  && request.auth.token.email.lower() in existing().staffEmails
+                  && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentStatus', 'pixStatus', 'clientPaymentChoice', 'resultPhotos', 'serverUpdatedAt'])
+                )
+                || (
+                  existing().status == 'confirmed'
+                  && incoming().status == 'cancelled'
+                  && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'serverUpdatedAt'])
+                )
+                || (
+                  incoming().status == existing().status
+                  && incoming().diff(existing()).affectedKeys().hasOnly(['clientRating', 'clientReview', 'reviewedAt', 'serverUpdatedAt'])
+                )
+                || (
+                  incoming().status == existing().status
+                  && incoming().diff(existing()).affectedKeys().hasOnly(['paymentMethod', 'paymentType', 'pixAmount', 'pixStatus', 'clientPaymentChoice', 'serverUpdatedAt'])
+                )
+              )
+            )
+          );
+        allow delete: if isAdmin();
+      }
+    }
+
+    match /client_lookups/{lookupId} {
+      allow get: if isValidId(lookupId);
+      allow list: if isAdmin();
+      allow create, update: if isValidId(lookupId)
+        && isValidClientLookup(incoming())
+        && incoming().id == lookupId
+        && incoming().serverUpdatedAt == request.time
+        && (isAdmin() || hasExistingClientDoc(incoming().clientId));
       allow delete: if isAdmin();
     }
 
     match /appointments/{appointmentId} {
       allow get: if isValidId(appointmentId)
-        && isVerifiedUser()
         && (
           isAdmin()
-          || existing().ownerUid == request.auth.uid
-          || request.auth.token.email.lower() in existing().staffEmails
+          || (
+            isVerifiedUser()
+            && (
+              existing().ownerUid == request.auth.uid
+              || request.auth.token.email.lower() in existing().staffEmails
+            )
+          )
         );
       allow list: if isVerifiedUser()
         && (
@@ -546,8 +673,7 @@ service cloud.firestore {
           || resource.data.ownerUid == request.auth.uid
           || request.auth.token.email.lower() in resource.data.staffEmails
         );
-      allow create: if isVerifiedUser()
-        && isValidId(appointmentId)
+      allow create: if isValidId(appointmentId)
         && isValidAppointment(incoming())
         && incoming().id == appointmentId
         && incoming().serverCreatedAt == request.time
@@ -555,12 +681,16 @@ service cloud.firestore {
         && (
           isAdmin()
           || (
-            incoming().ownerUid == request.auth.uid
+            isVerifiedUser()
+            && incoming().ownerUid == request.auth.uid
+            && incoming().status == 'confirmed'
+          )
+          || (
+            hasExistingClientDoc(incoming().ownerUid)
             && incoming().status == 'confirmed'
           )
         );
-      allow update: if isVerifiedUser()
-        && isValidId(appointmentId)
+      allow update: if isValidId(appointmentId)
         && isValidAppointment(incoming())
         && incoming().id == existing().id
         && incoming().ownerUid == existing().ownerUid
@@ -572,11 +702,15 @@ service cloud.firestore {
             existing().status != 'cancelled'
             && (
               (
-                request.auth.token.email.lower() in existing().staffEmails
+                isVerifiedUser()
+                && request.auth.token.email.lower() in existing().staffEmails
                 && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentStatus', 'pixStatus', 'clientPaymentChoice', 'resultPhotos', 'serverUpdatedAt'])
               )
               || (
-                existing().ownerUid == request.auth.uid
+                (
+                  (isVerifiedUser() && existing().ownerUid == request.auth.uid)
+                  || hasExistingClientDoc(existing().ownerUid)
+                )
                 && (
                   (
                     existing().status == 'confirmed'
@@ -615,15 +749,15 @@ service cloud.firestore {
           || request.auth.token.email.lower() in resource.data.staffEmails
           || ('clientEmail' in resource.data && resource.data.clientEmail is string && resource.data.clientEmail.size() > 0 && resource.data.clientEmail.lower() == request.auth.token.email.lower())
         );
-      allow create: if isVerifiedUser()
-        && isValidId(subscriberId)
+      allow create: if isValidId(subscriberId)
         && isValidVipSubscriber(incoming())
         && incoming().id == subscriberId
         && incoming().serverCreatedAt == request.time
         && incoming().serverUpdatedAt == request.time
         && (
           isAdmin()
-          || incoming().ownerUid == request.auth.uid
+          || (isVerifiedUser() && incoming().ownerUid == request.auth.uid)
+          || hasExistingClientDoc(incoming().ownerUid)
         );
       allow update: if isVerifiedUser()
         && isValidId(subscriberId)
@@ -691,18 +825,17 @@ service cloud.firestore {
           || resource.data.ownerUid == request.auth.uid
           || request.auth.token.email.lower() in resource.data.staffEmails
         );
-      allow create: if isVerifiedUser()
-        && isValidId(notificationId)
+      allow create: if isValidId(notificationId)
         && isValidBarberNotification(incoming())
         && incoming().id == notificationId
         && incoming().serverCreatedAt == request.time
         && incoming().serverUpdatedAt == request.time
         && (
           isAdmin()
-          || incoming().ownerUid == request.auth.uid
+          || (isVerifiedUser() && incoming().ownerUid == request.auth.uid && incoming().read == false)
+          || (hasExistingClientDoc(incoming().ownerUid) && incoming().read == false)
         );
-      allow update: if isVerifiedUser()
-        && isValidId(notificationId)
+      allow update: if isValidId(notificationId)
         && isValidBarberNotification(incoming())
         && incoming().id == existing().id
         && incoming().ownerUid == existing().ownerUid
@@ -711,8 +844,13 @@ service cloud.firestore {
         && (
           isAdmin()
           || (
-            request.auth.token.email.lower() in existing().staffEmails
+            isVerifiedUser()
+            && request.auth.token.email.lower() in existing().staffEmails
             && incoming().diff(existing()).affectedKeys().hasOnly(['read', 'serverUpdatedAt'])
+          )
+          || (
+            hasExistingClientDoc(existing().ownerUid)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['clientPaymentChoice', 'paymentSummary', 'serverUpdatedAt'])
           )
         );
       allow delete: if isAdmin();
