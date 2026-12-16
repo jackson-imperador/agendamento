@@ -638,7 +638,8 @@ service cloud.firestore {
                 )
                 || (
                   incoming().status == existing().status
-                  && incoming().diff(existing()).affectedKeys().hasOnly(['paymentMethod', 'paymentType', 'pixAmount', 'pixStatus', 'clientPaymentChoice', 'serverUpdatedAt'])
+                  && (!('paymentStatus' in incoming()) || incoming().paymentStatus == 'pending' || incoming().paymentStatus == existing().paymentStatus)
+                  && incoming().diff(existing()).affectedKeys().hasOnly(['paymentMethod', 'paymentType', 'pixAmount', 'pixStatus', 'paymentStatus', 'clientPaymentChoice', 'serverUpdatedAt'])
                 )
               )
             )
@@ -726,7 +727,8 @@ service cloud.firestore {
                   )
                   || (
                     incoming().status == existing().status
-                    && incoming().diff(existing()).affectedKeys().hasOnly(['paymentMethod', 'paymentType', 'pixAmount', 'pixStatus', 'clientPaymentChoice', 'serverUpdatedAt'])
+                    && (!('paymentStatus' in incoming()) || incoming().paymentStatus == 'pending' || incoming().paymentStatus == existing().paymentStatus)
+                    && incoming().diff(existing()).affectedKeys().hasOnly(['paymentMethod', 'paymentType', 'pixAmount', 'pixStatus', 'paymentStatus', 'clientPaymentChoice', 'serverUpdatedAt'])
                   )
                 )
               )

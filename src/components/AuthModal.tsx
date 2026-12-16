@@ -99,16 +99,26 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     try {
       const cred = await signInWithGoogle();
       const fbEmail = (cred.user.email || '').trim().toLowerCase();
+      const selectedProfile = barbers.find((b) => b.id === selectedBarberId) || barbers[0];
+      const pinMatchesSelected =
+        Boolean(selectedProfile) &&
+        barberPin.trim().length > 0 &&
+        barberPin.trim().toLowerCase() === (selectedProfile?.pin || '1234').trim().toLowerCase();
+
       const matchedBarber =
         barbers.find((b) => (b.email || '').trim().toLowerCase() === fbEmail) ||
-        (isBootstrappedAdminEmail(fbEmail) ? barbers.find((b) => b.id === selectedBarberId) || barbers[0] : undefined);
+        (isBootstrappedAdminEmail(fbEmail) ? selectedProfile : undefined) ||
+        (pinMatchesSelected ? selectedProfile : undefined);
 
       if (!matchedBarber) {
-        setErrorMsg(`O e-mail ${fbEmail} ainda não está vinculado a nenhum barbeiro. Peça ao Dono para adicionar seu Gmail em ADM -> Barbeiros, ou entre com seu PIN abaixo.`);
+        setErrorMsg(
+          `O e-mail ${fbEmail} ainda não foi reconhecido neste aparelho. Digite seu PIN abaixo junto com seu perfil ou peça ao Dono para confirmar seu Gmail no ADM.`
+        );
         return;
       }
 
       onBarberLogin(matchedBarber);
+      setBarberPin('');
       onClose();
     } catch (err) {
       setErrorMsg(formatGoogleAuthError(err));
@@ -885,6 +895,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               <span>Acessar Painel do Barbeiro</span>
               <Scissors className="w-4 h-4" />
             </button>
+
+            <p className="text-[10px] text-[#9CA3AF] text-center leading-relaxed">
+              Dica: para receber reservas de outros celulares e liberar/negar horários na nuvem, entre com o botão Google acima ou conecte dentro do painel.
+            </p>
           </form>
         )}
 

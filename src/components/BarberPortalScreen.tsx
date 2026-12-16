@@ -22,6 +22,8 @@ import {
   Users,
   Camera,
   RefreshCw,
+  Ban,
+  Search,
   X
 } from 'lucide-react';
 import { Barber, Appointment, BarberNotification, BlockedSlot, BlockedClient, ClientUser, GalleryItem, VipSubscriber, VipClubConfig, PixConfig } from '../types';
@@ -41,15 +43,19 @@ import { ClientsTab } from './ClientsTab';
 import { compressImageFileToDataUrl } from '../utils/imageCompress';
 import { signInWithGoogle } from '../firebase';
 
+type SyncResult = Promise<{ ok: boolean; requiresAuth?: boolean; error?: string }> | void;
+
 interface BarberPortalScreenProps {
   currentBarber: Barber;
+  barbers?: Barber[];
   onExit: () => void;
   appointments: Appointment[];
-  onUpdateAppointments: (appointments: Appointment[]) => void;
+  onUpdateAppointments: (appointments: Appointment[]) => SyncResult;
   notifications: BarberNotification[];
   onUpdateNotifications: (notifications: BarberNotification[]) => void;
   blockedSlots: BlockedSlot[];
   bookedSlotKeys?: string[];
+  onUnlockOrphanSlotKey?: (slotKey: string) => Promise<{ ok: boolean; error?: string }>;
   onUpdateBlockedSlots: (blocked: BlockedSlot[]) => void;
   baseTimeSlots: string[];
   blockedClients?: BlockedClient[];
@@ -72,6 +78,7 @@ interface BarberPortalScreenProps {
   }) => void;
   onOpenShareModal?: () => void;
   isCloudConnected?: boolean;
+  connectedCloudEmail?: string | null;
   onRefreshCloudData?: () => Promise<{
     ok: boolean;
     newCallsCount: number;
@@ -86,6 +93,7 @@ interface BarberPortalScreenProps {
 
 export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
   currentBarber,
+  barbers,
   onExit,
   appointments,
   onUpdateAppointments,
@@ -93,6 +101,7 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
   onUpdateNotifications,
   blockedSlots,
   bookedSlotKeys = [],
+  onUnlockOrphanSlotKey,
   onUpdateBlockedSlots,
   baseTimeSlots,
   blockedClients = [],
@@ -107,18 +116,44 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
   onSendClientPhoto,
   onOpenShareModal,
   isCloudConnected = false,
+  connectedCloudEmail = null,
   onRefreshCloudData,
   isRefreshingCloud = false,
   lastCloudSyncAt = null
 }) => {
   const vipPlans = vipConfig?.plans && vipConfig.plans.length > 0 ? vipConfig.plans : DEFAULT_VIP_PLANS;
   const [activeTab, setActiveTab] = useState<'agenda' | 'chamadas' | 'financeiro' | 'horarios' | 'clientes'>('chamadas');
-  const [dateFilter, setDateFilter] = useState<'all' | 'pending_approval' | 'today' | 'upcoming'>('all');
+  const [dateFilter, setDateFilter] = useState<'all' | 'pending_approval' | 'confirmed' | 'today' | 'upcoming'>('all');
+  const [agendaSearch, setAgendaSearch] = useState('');
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [toastIsError, setToastIsError] = useState(false);
+  const [connectingGoogle, setConnectingGoogle] = useState(false);
+  const [busyActionId, setBusyActionId] = useState<string | null>(null);
+  const [selectedScheduleSlot, setSelectedScheduleSlot] = useState<{
+    time: string;
+    appt?: Appointment;
+    orphanKey?: string;
+  } | null>(null);
 
-  const notify = (msg: string) => {
+  const notify = (msg: string, isError = false) => {
+    setToastIsError(isError);
     setToastMsg(msg);
-    setTimeout(() => setToastMsg(null), 3000);
+    setTimeout(() => setToastMsg(null), isError ? 4500 : 3200);
+  };
+
+  const handleConnectGoogleNow = async () => {
+    setConnectingGoogle(true);
+    try {
+      await signInWithGoogle();
+      if (onRefreshCloudData) {
+        await onRefreshCloudData();
+      }
+      notify('Conta Google conectada! Chamados e liberações em tempo real ativados.');
+    } catch {
+      notify('Não foi possível conectar o Google agora. Verifique se o popup não foi bloqueado.', true);
+    } finally {
+      setConnectingGoogle(false);
+    }
   };
 
   const handleManualCloudRefresh = async () => {
@@ -149,40 +184,111 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
     return `${y}-${m}-${d}`;
   }, []);
 
-  // Filter appointments for this specific master barber
+  const isSingleBarberShop = !barbers || barbers.length <= 1;
+
+  // Filter appointments for this specific master barber (also including any-master / single-barber shop bookings)
   const myAppointments = useMemo(() => {
-    return appointments.filter((a) => {
-      const matchBarber = a.barberId === currentBarber.id || a.barberName.toLowerCase().includes(currentBarber.name.toLowerCase().split(' ')[0]);
-      return matchBarber;
+    const firstName = currentBarber.name.toLowerCase().split(' ')[0];
+    const matched = appointments.filter((a) => {
+      if (isSingleBarberShop) return true;
+      return (
+        a.barberId === currentBarber.id ||
+        a.barberId === 'any-master' ||
+        a.barberId === 'any-barber' ||
+        a.barberId === 'all' ||
+        a.barberName.toLowerCase().includes(firstName)
+      );
     });
-  }, [appointments, currentBarber]);
+    const statusOrder: Record<string, number> = {
+      pending_approval: 0,
+      in_progress: 1,
+      confirmed: 2,
+      completed: 3,
+      cancelled: 4,
+    };
+    return [...matched].sort((a, b) => {
+      const sa = statusOrder[a.status] ?? 5;
+      const sb = statusOrder[b.status] ?? 5;
+      if (sa !== sb) return sa - sb;
+      if (a.date !== b.date) return b.date.localeCompare(a.date);
+      return a.time.localeCompare(b.time);
+    });
+  }, [appointments, currentBarber, isSingleBarberShop]);
 
   const myPendingApprovalCount = useMemo(
     () => myAppointments.filter((a) => a.status === 'pending_approval').length,
     [myAppointments]
   );
 
-  const filteredMyAppointments = useMemo(() => {
-    if (dateFilter === 'pending_approval') {
-      return myAppointments.filter((a) => a.status === 'pending_approval');
-    }
-    if (dateFilter === 'today') {
-      return myAppointments.filter((a) => a.date === todayLocalStr);
-    }
-    if (dateFilter === 'upcoming') {
-      return myAppointments.filter((a) => a.date >= todayLocalStr && a.status !== 'cancelled');
-    }
-    return myAppointments;
-  }, [myAppointments, dateFilter, todayLocalStr]);
+  const myConfirmedCount = useMemo(
+    () => myAppointments.filter((a) => a.status === 'confirmed' || a.status === 'in_progress').length,
+    [myAppointments]
+  );
 
-  // Notifications for this barber
+  const filteredMyAppointments = useMemo(() => {
+    let base = myAppointments;
+    if (dateFilter === 'pending_approval') {
+      base = myAppointments.filter((a) => a.status === 'pending_approval');
+    } else if (dateFilter === 'confirmed') {
+      base = myAppointments.filter((a) => a.status === 'confirmed' || a.status === 'in_progress');
+    } else if (dateFilter === 'today') {
+      base = myAppointments.filter((a) => a.date === todayLocalStr);
+    } else if (dateFilter === 'upcoming') {
+      base = myAppointments.filter((a) => a.date >= todayLocalStr && a.status !== 'cancelled');
+    }
+
+    const term = agendaSearch.trim().toLowerCase();
+    if (!term) return base;
+    return base.filter(
+      (a) =>
+        a.clientName.toLowerCase().includes(term) ||
+        a.clientPhone.toLowerCase().includes(term) ||
+        a.serviceName.toLowerCase().includes(term) ||
+        a.id.toLowerCase().includes(term)
+    );
+  }, [myAppointments, dateFilter, todayLocalStr, agendaSearch]);
+
+  // Notifications for this barber + synthesized pending alerts if any appointment has no notification doc
   const myNotifications = useMemo(() => {
-    return notifications.filter((n) => n.barberId === currentBarber.id || n.barberId === 'all');
-  }, [notifications, currentBarber]);
+    const myApptIds = new Set(myAppointments.map((a) => a.id));
+    const filtered = notifications.filter(
+      (n) =>
+        isSingleBarberShop ||
+        n.barberId === currentBarber.id ||
+        n.barberId === 'all' ||
+        n.barberId === 'any-master' ||
+        n.barberId === 'any-barber' ||
+        myApptIds.has(n.appointmentId)
+    );
+    const existingApptIds = new Set(filtered.map((n) => n.appointmentId));
+    const missingPendingAsNotifs: BarberNotification[] = myAppointments
+      .filter((a) => a.status === 'pending_approval' && !existingApptIds.has(a.id))
+      .map((a) => ({
+        id: `sync-call-${a.id}`,
+        barberId: a.barberId,
+        appointmentId: a.id,
+        clientName: a.clientName,
+        clientPhone: a.clientPhone,
+        serviceName: a.serviceName,
+        date: a.date,
+        dateFormatted: a.dateFormatted,
+        time: a.time,
+        price: a.price,
+        clientPaymentChoice: a.clientPaymentChoice,
+        paymentSummary: getWhatsAppPaymentSummaryLines(a).statusLabel,
+        read: false,
+        createdAt: a.createdAt || new Date().toISOString(),
+      }));
+    return [...missingPendingAsNotifs, ...filtered];
+  }, [notifications, currentBarber, isSingleBarberShop, myAppointments]);
 
   const unreadCount = myNotifications.filter((n) => !n.read).length;
 
   const handleMarkAsRead = (notifId: string) => {
+    if (notifId.startsWith('sync-call-')) {
+      notify('Para dispensar esta chamada, libere ou negue o horário.');
+      return;
+    }
     const updated = notifications.map((n) => (n.id === notifId ? { ...n, read: true } : n));
     onUpdateNotifications(updated);
     notify('Chamada marcada como lida.');
@@ -190,77 +296,106 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
 
   const handleMarkAllRead = () => {
     const updated = notifications.map((n) =>
-      n.barberId === currentBarber.id ? { ...n, read: true } : n
+      isSingleBarberShop || n.barberId === currentBarber.id ? { ...n, read: true } : n
     );
     onUpdateNotifications(updated);
     notify('Todas as chamadas foram marcadas como lidas.');
   };
 
-  const handleToggleStatus = (
+  const handleToggleStatus = async (
     appointmentId: string,
     newStatus: 'pending_approval' | 'confirmed' | 'in_progress' | 'completed' | 'cancelled'
   ) => {
-    const updated = appointments.map((a) => (a.id === appointmentId ? { ...a, status: newStatus } : a));
-    onUpdateAppointments(updated);
-    const labelMap: Record<string, string> = {
-      pending_approval: 'Aguardando Liberação',
-      confirmed: 'Confirmado e Liberado',
-      in_progress: 'Em Andamento',
-      completed: 'Concluído',
-      cancelled: 'Cancelado (Horário liberado na agenda)'
-    };
-    notify(`Status alterado para "${labelMap[newStatus] || newStatus}".`);
+    setBusyActionId(appointmentId);
+    try {
+      const updated = appointments.map((a) => (a.id === appointmentId ? { ...a, status: newStatus } : a));
+      const res = await onUpdateAppointments(updated);
+      if (res && !res.ok) {
+        notify(res.error || 'Não foi possível salvar esta alteração na nuvem.', true);
+        return;
+      }
+      if ((newStatus === 'confirmed' || newStatus === 'cancelled') && notifications.some((n) => n.appointmentId === appointmentId && !n.read)) {
+        onUpdateNotifications(
+          notifications.map((n) => (n.appointmentId === appointmentId ? { ...n, read: true } : n))
+        );
+      }
+      setSelectedScheduleSlot((curr) => (curr?.appt?.id === appointmentId ? null : curr));
+      const labelMap: Record<string, string> = {
+        pending_approval: 'Aguardando Liberação',
+        confirmed: 'Confirmado e Liberado',
+        in_progress: 'Em Andamento',
+        completed: 'Concluído',
+        cancelled: 'Negado / Cancelado e Vaga Liberada na Agenda'
+      };
+      notify(`Status alterado para "${labelMap[newStatus] || newStatus}".`);
+    } finally {
+      setBusyActionId(null);
+    }
   };
 
-  const handleApproveWithPaymentMode = (appointmentId: string, mode: 'none' | 'fee' | 'full') => {
-    const target = appointments.find((a) => a.id === appointmentId);
-    const feeAmt = target ? resolveAppointmentFeeAmount(target, pixConfig) : 0;
-    const updated = appointments.map((a) => {
-      if (a.id !== appointmentId) return a;
+  const handleApproveWithPaymentMode = async (appointmentId: string, mode: 'none' | 'fee' | 'full') => {
+    setBusyActionId(appointmentId);
+    try {
+      const target = appointments.find((a) => a.id === appointmentId);
+      const feeAmt = target ? resolveAppointmentFeeAmount(target, pixConfig) : 0;
+      const updated = appointments.map((a) => {
+        if (a.id !== appointmentId) return a;
+        if (mode === 'fee') {
+          const effectiveFee = resolveAppointmentFeeAmount(a, pixConfig);
+          return {
+            ...a,
+            status: 'confirmed' as const,
+            paymentStatus: 'partial' as const,
+            pixStatus: 'paid' as const,
+            paymentMethod: 'pix' as const,
+            paymentType: 'sinal' as const,
+            pixAmount: effectiveFee,
+            clientPaymentChoice: 'paid_with_receipt' as const,
+          };
+        }
+        if (mode === 'full') {
+          return {
+            ...a,
+            status: 'confirmed' as const,
+            paymentStatus: 'paid' as const,
+            pixStatus: 'paid' as const,
+            paymentMethod: 'pix' as const,
+            paymentType: 'total' as const,
+            pixAmount: a.price,
+            clientPaymentChoice: 'paid_with_receipt' as const,
+          };
+        }
+        return {
+          ...a,
+          status: 'confirmed' as const,
+        };
+      });
+      const res = await onUpdateAppointments(updated);
+      if (res && !res.ok) {
+        notify(res.error || 'Não foi possível liberar o horário na nuvem.', true);
+        return;
+      }
+      if (notifications.some((n) => n.appointmentId === appointmentId && !n.read)) {
+        onUpdateNotifications(
+          notifications.map((n) => (n.appointmentId === appointmentId ? { ...n, read: true } : n))
+        );
+      }
+      setSelectedScheduleSlot((curr) =>
+        curr?.appt?.id === appointmentId
+          ? { ...curr, appt: updated.find((a) => a.id === appointmentId) }
+          : curr
+      );
       if (mode === 'fee') {
-        const effectiveFee = resolveAppointmentFeeAmount(a, pixConfig);
-        return {
-          ...a,
-          status: 'confirmed' as const,
-          paymentStatus: 'partial' as const,
-          pixStatus: 'paid' as const,
-          paymentMethod: 'pix' as const,
-          paymentType: 'sinal' as const,
-          pixAmount: effectiveFee,
-          clientPaymentChoice: 'paid_with_receipt' as const,
-        };
+        notify(
+          `Taxa (${formatCurrencyBRL(feeAmt)}) confirmada e horário LIBERADO! Restante do serviço fica para pagar na barbearia.`
+        );
+      } else if (mode === 'full') {
+        notify('Pago todo o serviço e horário LIBERADO! Envie a confirmação no WhatsApp do cliente.');
+      } else {
+        notify('Horário confirmado e LIBERADO! Envie a confirmação no WhatsApp do cliente.');
       }
-      if (mode === 'full') {
-        return {
-          ...a,
-          status: 'confirmed' as const,
-          paymentStatus: 'paid' as const,
-          pixStatus: 'paid' as const,
-          paymentMethod: 'pix' as const,
-          paymentType: 'total' as const,
-          pixAmount: a.price,
-          clientPaymentChoice: 'paid_with_receipt' as const,
-        };
-      }
-      return {
-        ...a,
-        status: 'confirmed' as const,
-      };
-    });
-    onUpdateAppointments(updated);
-    if (notifications.some((n) => n.appointmentId === appointmentId && !n.read)) {
-      onUpdateNotifications(
-        notifications.map((n) => (n.appointmentId === appointmentId ? { ...n, read: true } : n))
-      );
-    }
-    if (mode === 'fee') {
-      notify(
-        `Taxa (${formatCurrencyBRL(feeAmt)}) confirmada e horário LIBERADO! Restante do serviço fica para pagar na barbearia.`
-      );
-    } else if (mode === 'full') {
-      notify('Pago todo o serviço e horário LIBERADO! Envie a confirmação no WhatsApp do cliente.');
-    } else {
-      notify('Horário confirmado e LIBERADO! Envie a confirmação no WhatsApp do cliente.');
+    } finally {
+      setBusyActionId(null);
     }
   };
 
@@ -272,14 +407,18 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
           ? { ...a, resultPhotos: [...(a.resultPhotos || []), dataUrl] }
           : a
       );
-      onUpdateAppointments(updated);
+      const res = await onUpdateAppointments(updated);
+      if (res && !res.ok) {
+        notify(res.error || 'Conecte o Google para enviar foto do corte para a nuvem.', true);
+        return;
+      }
       notify('Foto do serviço enviada para o perfil do cliente!');
     } catch {
-      notify('Não foi possível processar esta foto.');
+      notify('Não foi possível processar esta foto.', true);
     }
   };
 
-  const handleRemoveServicePhoto = (appointmentId: string, photoIndex: number) => {
+  const handleRemoveServicePhoto = async (appointmentId: string, photoIndex: number) => {
     const updated = appointments.map((a) =>
       a.id === appointmentId
         ? {
@@ -288,52 +427,70 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
           }
         : a
     );
-    onUpdateAppointments(updated);
+    const res = await onUpdateAppointments(updated);
+    if (res && !res.ok) {
+      notify(res.error || 'Conecte o Google para atualizar na nuvem.', true);
+      return;
+    }
     notify('Foto removida do atendimento.');
   };
 
-  const handleSetPaymentMode = (appointmentId: string, mode: 'pending' | 'partial' | 'paid') => {
-    const target = appointments.find((a) => a.id === appointmentId);
-    const feeAmt = target ? resolveAppointmentFeeAmount(target, pixConfig) : 0;
-    const updated = appointments.map((a) => {
-      if (a.id !== appointmentId) return a;
+  const handleSetPaymentMode = async (appointmentId: string, mode: 'pending' | 'partial' | 'paid') => {
+    setBusyActionId(appointmentId);
+    try {
+      const target = appointments.find((a) => a.id === appointmentId);
+      const feeAmt = target ? resolveAppointmentFeeAmount(target, pixConfig) : 0;
+      const updated = appointments.map((a) => {
+        if (a.id !== appointmentId) return a;
+        if (mode === 'partial') {
+          const effectiveFee = resolveAppointmentFeeAmount(a, pixConfig);
+          return {
+            ...a,
+            paymentStatus: 'partial' as const,
+            pixStatus: 'paid' as const,
+            paymentMethod: 'pix' as const,
+            paymentType: 'sinal' as const,
+            pixAmount: effectiveFee,
+            clientPaymentChoice: 'paid_with_receipt' as const,
+          };
+        }
+        if (mode === 'paid') {
+          return {
+            ...a,
+            paymentStatus: 'paid' as const,
+            pixStatus: 'paid' as const,
+            paymentMethod: 'pix' as const,
+            paymentType: 'total' as const,
+            pixAmount: a.price,
+            clientPaymentChoice: 'paid_with_receipt' as const,
+          };
+        }
+        return {
+          ...a,
+          paymentStatus: 'pending' as const,
+          pixStatus: 'pending' as const,
+          pixAmount: 0,
+        };
+      });
+      const res = await onUpdateAppointments(updated);
+      if (res && !res.ok) {
+        notify(res.error || 'Conecte sua conta Google para atualizar o pagamento na nuvem.', true);
+        return;
+      }
+      setSelectedScheduleSlot((curr) =>
+        curr?.appt?.id === appointmentId
+          ? { ...curr, appt: updated.find((a) => a.id === appointmentId) }
+          : curr
+      );
       if (mode === 'partial') {
-        const effectiveFee = resolveAppointmentFeeAmount(a, pixConfig);
-        return {
-          ...a,
-          paymentStatus: 'partial' as const,
-          pixStatus: 'paid' as const,
-          paymentMethod: 'pix' as const,
-          paymentType: 'sinal' as const,
-          pixAmount: effectiveFee,
-          clientPaymentChoice: 'paid_with_receipt' as const,
-        };
+        notify(`Marcado como TAXA PAGA (${formatCurrencyBRL(feeAmt)}) — falta pagar o restante do serviço.`);
+      } else if (mode === 'paid') {
+        notify('Pagamento marcado como: PAGO TODO O SERVIÇO (Quitado)');
+      } else {
+        notify('Pagamento marcado como: PENDENTE (Aguardando)');
       }
-      if (mode === 'paid') {
-        return {
-          ...a,
-          paymentStatus: 'paid' as const,
-          pixStatus: 'paid' as const,
-          paymentMethod: 'pix' as const,
-          paymentType: 'total' as const,
-          pixAmount: a.price,
-          clientPaymentChoice: 'paid_with_receipt' as const,
-        };
-      }
-      return {
-        ...a,
-        paymentStatus: 'pending' as const,
-        pixStatus: 'pending' as const,
-        pixAmount: 0,
-      };
-    });
-    onUpdateAppointments(updated);
-    if (mode === 'partial') {
-      notify(`Marcado como TAXA PAGA (${formatCurrencyBRL(feeAmt)}) — falta pagar o restante do serviço.`);
-    } else if (mode === 'paid') {
-      notify('Pagamento marcado como: PAGO TODO O SERVIÇO (Quitado)');
-    } else {
-      notify('Pagamento marcado como: PENDENTE (Aguardando)');
+    } finally {
+      setBusyActionId(null);
     }
   };
 
@@ -349,16 +506,26 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
     .reduce((sum, a) => sum + a.price, 0);
   const myProjectedCommission = confirmedRevenue * commissionRate;
 
-  const paidRevenue = myAppointments
-    .filter((a) => a.status !== 'cancelled')
-    .reduce((sum, a) => sum + getWhatsAppPaymentSummaryLines(a).paidAmount, 0);
-  const pendingRevenue = myAppointments
-    .filter((a) => a.status !== 'cancelled')
-    .reduce((sum, a) => sum + getWhatsAppPaymentSummaryLines(a).remainingAmount, 0);
-
-  // Personal Slot Blocking
+  // Personal Slot Blocking & Scheduled Dates Summary
   const todayStr = todayLocalStr;
+  const tomorrowStr = useMemo(() => {
+    const d = new Date();
+    d.setDate(d.getDate() + 1);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }, []);
   const [selectedBlockDate, setSelectedBlockDate] = useState<string>(todayStr);
+
+  const scheduledDateSummaries = useMemo(() => {
+    const map = new Map<string, { date: string; pending: number; confirmed: number }>();
+    for (const a of myAppointments) {
+      if (a.status === 'cancelled' || a.status === 'completed') continue;
+      const curr = map.get(a.date) || { date: a.date, pending: 0, confirmed: 0 };
+      if (a.status === 'pending_approval') curr.pending += 1;
+      else curr.confirmed += 1;
+      map.set(a.date, curr);
+    }
+    return Array.from(map.values()).sort((a, b) => a.date.localeCompare(b.date));
+  }, [myAppointments]);
 
   const handleTogglePersonalBlock = (time: string, isBlocked: boolean) => {
     if (isBlocked) {
@@ -384,8 +551,18 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
     <div className="min-h-screen bg-[#0C0D0E] text-[#E3E2E3] pb-16 animate-in fade-in duration-200">
       {/* Toast Notification */}
       {toastMsg && (
-        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-50 px-5 py-2.5 bg-[#F59E0B] text-[#0C0D0E] font-bold text-xs rounded-full shadow-2xl flex items-center gap-2 animate-in fade-in">
-          <CheckCircle2 className="w-4 h-4 stroke-[3]" />
+        <div
+          className={`fixed top-20 left-1/2 -translate-x-1/2 z-50 px-5 py-2.5 font-bold text-xs rounded-full shadow-2xl flex items-center gap-2 animate-in fade-in max-w-[92vw] text-center ${
+            toastIsError
+              ? 'bg-rose-600 text-white border border-rose-300/40'
+              : 'bg-[#F59E0B] text-[#0C0D0E]'
+          }`}
+        >
+          {toastIsError ? (
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+          ) : (
+            <CheckCircle2 className="w-4 h-4 stroke-[3] shrink-0" />
+          )}
           <span>{toastMsg}</span>
         </div>
       )}
@@ -422,22 +599,24 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 sm:gap-3 self-end sm:self-auto">
-            {!isCloudConnected && (
+            {isCloudConnected ? (
+              <span
+                className="h-9 px-3 rounded-lg bg-[#142318] border border-[#25D366]/40 text-[#86efac] text-[11px] font-bold flex items-center gap-1.5"
+                title={connectedCloudEmail ? `Conectado como ${connectedCloudEmail}` : 'Nuvem conectada'}
+              >
+                <span className="w-2 h-2 rounded-full bg-[#25D366] animate-pulse" />
+                <span>Nuvem Ativa</span>
+              </span>
+            ) : (
               <button
                 type="button"
-                onClick={async () => {
-                  try {
-                    await signInWithGoogle();
-                    notify('Nuvem conectada! Chamadas em tempo real ativadas.');
-                  } catch {
-                    notify('Não foi possível conectar o Google agora.');
-                  }
-                }}
-                className="h-9 px-3 rounded-lg bg-white hover:bg-gray-100 text-[#0C0D0E] text-xs font-black flex items-center gap-1.5 shadow-sm"
-                title="Conecte seu Google cadastrado para receber chamadas ao vivo de outros celulares"
+                disabled={connectingGoogle}
+                onClick={handleConnectGoogleNow}
+                className="h-9 px-3 rounded-lg bg-white hover:bg-gray-100 text-[#0C0D0E] text-xs font-black flex items-center gap-1.5 shadow-sm disabled:opacity-60"
+                title="Conecte seu Google cadastrado para receber chamadas e liberar horários"
               >
                 <Sparkles className="w-3.5 h-3.5 text-[#D97706]" />
-                <span>Ativar Tempo Real</span>
+                <span>{connectingGoogle ? 'Conectando...' : 'Ativar Tempo Real'}</span>
               </button>
             )}
 
@@ -493,6 +672,31 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
           </div>
         </div>
       </header>
+
+      {!isCloudConnected && (
+        <div className="max-w-7xl mx-auto px-4 md:px-8 pt-4">
+          <div className="p-4 rounded-2xl bg-gradient-to-r from-[#2A1B0E] to-[#241315] border border-[#F59E0B]/60 shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-1">
+              <strong className="text-xs sm:text-sm font-black text-[#FBBF24] flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-[#F59E0B] shrink-0" />
+                <span>Conexão Google Necessária para Ver e Liberar/Negar Horários</span>
+              </strong>
+              <p className="text-xs text-[#E3E2E3] leading-relaxed">
+                Você entrou usando apenas o PIN local. Conecte sua conta Google cadastrada (ex: do proprietário/barbeiro) para puxar todos os clientes da nuvem e conseguir <strong>Liberar ou Negar</strong> agendamentos.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={connectingGoogle}
+              onClick={handleConnectGoogleNow}
+              className="h-10 px-4 rounded-xl bg-white hover:bg-gray-100 text-[#0C0D0E] font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 shrink-0 shadow-lg disabled:opacity-60"
+            >
+              <Sparkles className="w-4 h-4 text-[#D97706]" />
+              <span>{connectingGoogle ? 'Conectando...' : 'Conectar Google Agora'}</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* QUICK KPI STRIP */}
       <div className="max-w-7xl mx-auto px-4 md:px-8 pt-6">
@@ -809,8 +1013,9 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
                               {notifHasSplitFee && (
                                 <button
                                   type="button"
+                                  disabled={busyActionId === matchingAppt.id}
                                   onClick={() => handleApproveWithPaymentMode(matchingAppt.id, 'fee')}
-                                  className="h-9 px-3 rounded-lg bg-[#F59E0B] hover:bg-[#D97706] text-[#0C0D0E] font-black text-xs flex items-center gap-1.5 shadow-md transition-transform active:scale-[0.98]"
+                                  className="h-9 px-3 rounded-lg bg-[#F59E0B] hover:bg-[#D97706] disabled:opacity-60 text-[#0C0D0E] font-black text-xs flex items-center gap-1.5 shadow-md transition-transform active:scale-[0.98]"
                                 >
                                   <CheckCircle2 className="w-3.5 h-3.5" />
                                   <span>Pago Taxa ({formatCurrencyBRL(notifFeeAmt)}) + Liberar</span>
@@ -818,8 +1023,9 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
                               )}
                               <button
                                 type="button"
+                                disabled={busyActionId === matchingAppt.id}
                                 onClick={() => handleApproveWithPaymentMode(matchingAppt.id, 'full')}
-                                className="h-9 px-3 rounded-lg bg-[#25D366] hover:bg-[#20ba59] text-[#052e16] font-black text-xs flex items-center gap-1.5 shadow-md transition-transform active:scale-[0.98]"
+                                className="h-9 px-3 rounded-lg bg-[#25D366] hover:bg-[#20ba59] disabled:opacity-60 text-[#052e16] font-black text-xs flex items-center gap-1.5 shadow-md transition-transform active:scale-[0.98]"
                               >
                                 <CheckCircle2 className="w-3.5 h-3.5" />
                                 <span>
@@ -830,14 +1036,30 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
                               </button>
                               <button
                                 type="button"
+                                disabled={busyActionId === matchingAppt.id}
                                 onClick={() => handleApproveWithPaymentMode(matchingAppt.id, 'none')}
-                                className="h-9 px-3 rounded-lg bg-[#1D2125] hover:bg-[#272c32] text-[#F3F4F6] border border-white/15 font-bold text-xs flex items-center gap-1.5"
+                                className="h-9 px-3 rounded-lg bg-[#1D2125] hover:bg-[#272c32] disabled:opacity-60 text-[#F3F4F6] border border-white/15 font-bold text-xs flex items-center gap-1.5"
                               >
                                 <Unlock className="w-3.5 h-3.5 text-[#F59E0B]" />
                                 <span>Só Liberar</span>
                               </button>
                             </>
                           )}
+
+                          {matchingAppt &&
+                            (isPendingMatching ||
+                              matchingAppt.status === 'confirmed' ||
+                              matchingAppt.status === 'in_progress') && (
+                              <button
+                                type="button"
+                                disabled={busyActionId === matchingAppt.id}
+                                onClick={() => handleToggleStatus(matchingAppt.id, 'cancelled')}
+                                className="h-9 px-3 rounded-lg bg-[#241315] hover:bg-rose-950 disabled:opacity-60 text-[#ffb4ab] border border-rose-500/40 font-bold text-xs flex items-center gap-1.5"
+                              >
+                                <Ban className="w-3.5 h-3.5" />
+                                <span>{isPendingMatching ? 'Negar e Liberar Vaga' : 'Cancelar Vaga'}</span>
+                              </button>
+                            )}
 
                           {/* Direct WhatsApp Call to Client */}
                           <a
@@ -850,7 +1072,7 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
                             <span>{isConfirmedMatching ? 'Confirmar Cliente (Zap)' : 'Responder no WhatsApp'}</span>
                           </a>
 
-                          {!notif.read && (
+                          {!notif.read && !notif.id.startsWith('sync-call-') && (
                             <button
                               onClick={() => handleMarkAsRead(notif.id)}
                               className="h-9 px-3 rounded-lg bg-[#0C0D0E] hover:bg-[#1D2125] text-xs font-semibold text-[#9CA3AF] border border-white/10"
@@ -896,7 +1118,7 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
                 )}
 
                 <div className="flex items-center gap-1 bg-[#0C0D0E] p-1 rounded-lg border border-white/10 overflow-x-auto">
-                  {(['all', 'pending_approval', 'today', 'upcoming'] as const).map((filter) => (
+                  {(['all', 'pending_approval', 'confirmed', 'today', 'upcoming'] as const).map((filter) => (
                     <button
                       key={filter}
                       onClick={() => setDateFilter(filter)}
@@ -905,9 +1127,11 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
                       }`}
                     >
                       {filter === 'all'
-                        ? 'Todos'
+                        ? `Todos (${myAppointments.length})`
                         : filter === 'pending_approval'
                         ? `Aguardando (${myPendingApprovalCount})`
+                        : filter === 'confirmed'
+                        ? `Confirmados (${myConfirmedCount})`
                         : filter === 'today'
                         ? 'Hoje'
                         : 'Futuros'}
@@ -915,6 +1139,26 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
                   ))}
                 </div>
               </div>
+            </div>
+
+            <div className="relative max-w-md">
+              <Search className="w-4 h-4 text-[#9CA3AF] absolute left-3 top-2.5" />
+              <input
+                type="text"
+                value={agendaSearch}
+                onChange={(e) => setAgendaSearch(e.target.value)}
+                placeholder="Buscar cliente por nome, WhatsApp ou serviço..."
+                className="w-full h-9 pl-9 pr-8 rounded-xl bg-[#151719] border border-white/10 text-xs text-[#F3F4F6] placeholder:text-[#6B7280] focus:border-[#F59E0B] focus:outline-none"
+              />
+              {agendaSearch && (
+                <button
+                  type="button"
+                  onClick={() => setAgendaSearch('')}
+                  className="absolute right-2.5 top-2 text-[#9CA3AF] hover:text-white"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
             </div>
 
             {filteredMyAppointments.length === 0 ? (
@@ -1213,10 +1457,13 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
 
                         {(isPendingApproval || appt.status === 'confirmed' || appt.status === 'in_progress') && (
                           <button
+                            type="button"
+                            disabled={busyActionId === appt.id}
                             onClick={() => handleToggleStatus(appt.id, 'cancelled')}
-                            className="h-9 px-2.5 rounded-lg bg-[#0C0D0E] hover:bg-[#201515] text-[#ffb4ab] border border-white/10 text-xs font-bold"
+                            className="h-9 px-3 rounded-lg bg-[#241315] hover:bg-rose-950 disabled:opacity-60 text-[#ffb4ab] border border-rose-500/40 text-xs font-bold flex items-center gap-1.5"
                           >
-                            {isPendingApproval ? 'Cancelar e Liberar Vaga' : 'Cancelar'}
+                            <Ban className="w-3.5 h-3.5" />
+                            <span>{isPendingApproval ? 'Negar e Liberar Vaga' : 'Cancelar e Liberar Vaga'}</span>
                           </button>
                         )}
                       </div>
@@ -1231,31 +1478,93 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
         {/* TAB 3: MEUS HORÁRIOS & ESCALA PESSOAL */}
         {activeTab === 'horarios' && (
           <div className="space-y-4">
-            <div className="bg-[#151719] p-4 rounded-2xl border border-white/[0.08] space-y-2">
-              <h3 className="text-sm font-bold text-[#F3F4F6] flex items-center gap-2">
-                <Clock className="w-4 h-4 text-[#F59E0B]" />
-                <span>Gestão da Sua Escala Pessoal de Horários</span>
-              </h3>
-              <p className="text-xs text-[#9CA3AF]">
-                Precisa de uma pausa, almoço ou intervalo para curso? Clique no horário para bloquear ou liberar exclusivamente na sua cadeira.
-              </p>
+            <div className="bg-[#151719] p-4 rounded-2xl border border-white/[0.08] space-y-3">
+              <div>
+                <h3 className="text-sm font-bold text-[#F3F4F6] flex items-center gap-2">
+                  <Clock className="w-4 h-4 text-[#F59E0B]" />
+                  <span>Gestão da Sua Escala Pessoal de Horários</span>
+                </h3>
+                <p className="text-xs text-[#9CA3AF] mt-0.5">
+                  Clique em qualquer horário livre para bloquear/liberar, ou clique em um horário com cliente para <strong>Liberar, Negar ou Abrir WhatsApp</strong>.
+                </p>
+              </div>
 
-              <div className="pt-2 max-w-xs text-xs">
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedBlockDate(todayStr);
+                    setSelectedScheduleSlot(null);
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border transition-all ${
+                    selectedBlockDate === todayStr
+                      ? 'bg-[#F59E0B] text-[#0C0D0E] border-[#F59E0B]'
+                      : 'bg-[#0C0D0E] text-[#E3E2E3] border-white/10 hover:border-white/25'
+                  }`}
+                >
+                  Hoje ({todayStr.split('-').reverse().slice(0, 2).join('/')})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedBlockDate(tomorrowStr);
+                    setSelectedScheduleSlot(null);
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border transition-all ${
+                    selectedBlockDate === tomorrowStr
+                      ? 'bg-[#F59E0B] text-[#0C0D0E] border-[#F59E0B]'
+                      : 'bg-[#0C0D0E] text-[#E3E2E3] border-white/10 hover:border-white/25'
+                  }`}
+                >
+                  Amanhã ({tomorrowStr.split('-').reverse().slice(0, 2).join('/')})
+                </button>
+                {scheduledDateSummaries.map((d) => {
+                  const shortDate = d.date.split('-').reverse().slice(0, 2).join('/');
+                  const isSel = selectedBlockDate === d.date;
+                  return (
+                    <button
+                      key={d.date}
+                      type="button"
+                      onClick={() => {
+                        setSelectedBlockDate(d.date);
+                        setSelectedScheduleSlot(null);
+                      }}
+                      className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border transition-all flex items-center gap-1.5 ${
+                        isSel
+                          ? 'bg-[#F59E0B] text-[#0C0D0E] border-[#F59E0B]'
+                          : d.pending > 0
+                          ? 'bg-[#221A0E] text-[#FBBF24] border-[#F59E0B]/50'
+                          : 'bg-[#142318] text-[#86efac] border-[#25D366]/40'
+                      }`}
+                    >
+                      <span>{shortDate}</span>
+                      <span className="font-mono text-[10px]">
+                        ({d.pending > 0 ? `${d.pending} pend.` : `${d.confirmed} conf.`})
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="pt-1 max-w-xs text-xs">
                 <label className="text-[10px] font-bold uppercase text-[#9CA3AF] block mb-1">
-                  Selecione a Data:
+                  Ou escolha outra data no calendário:
                 </label>
                 <input
                   type="date"
                   value={selectedBlockDate}
-                  onChange={(e) => setSelectedBlockDate(e.target.value)}
+                  onChange={(e) => {
+                    setSelectedBlockDate(e.target.value);
+                    setSelectedScheduleSlot(null);
+                  }}
                   className="w-full h-9 px-3 bg-[#0C0D0E] border border-white/10 rounded-lg text-[#F3F4F6] font-mono text-xs focus:border-[#F59E0B] focus:outline-none"
                 />
               </div>
             </div>
 
-            <div className="space-y-2">
-              <span className="text-xs font-bold text-[#F3F4F6]">
-                Horários para {selectedBlockDate}:
+            <div className="space-y-3">
+              <span className="text-xs font-bold text-[#F3F4F6] block">
+                Horários para {selectedBlockDate.split('-').reverse().join('/')}:
               </span>
 
               <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2.5">
@@ -1269,41 +1578,204 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
                       a.time === time &&
                       (a.status === 'pending_approval' || a.status === 'confirmed' || a.status === 'in_progress')
                   );
-                  const isCloudBooked = bookedSlotKeys.some((key) => {
+                  const matchingCloudKey = bookedSlotKeys.find((key) => {
                     const [bId, bDate, bTime] = key.split('|');
                     return (
                       bDate === selectedBlockDate &&
                       bTime === time &&
-                      (bId === currentBarber.id || bId === 'any-master' || bId === 'any-barber')
+                      (isSingleBarberShop || bId === currentBarber.id || bId === 'any-master' || bId === 'any-barber')
                     );
                   });
-                  const isBooked = Boolean(activeAppt) || isCloudBooked;
+                  const isCloudBooked = Boolean(matchingCloudKey);
+                  const isPendingSlot = activeAppt?.status === 'pending_approval';
+                  const isConfirmedSlot = activeAppt?.status === 'confirmed';
                   const isInProgress = activeAppt?.status === 'in_progress';
+                  const isSelectedSlot = selectedScheduleSlot?.time === time;
 
                   return (
                     <button
                       key={time}
                       type="button"
-                      disabled={isBooked}
-                      onClick={() => handleTogglePersonalBlock(time, isBlocked)}
+                      onClick={() => {
+                        if (activeAppt || matchingCloudKey) {
+                          setSelectedScheduleSlot({
+                            time,
+                            appt: activeAppt,
+                            orphanKey: !activeAppt ? matchingCloudKey : undefined,
+                          });
+                        } else {
+                          setSelectedScheduleSlot(null);
+                          handleTogglePersonalBlock(time, isBlocked);
+                        }
+                      }}
                       className={`p-3 rounded-xl border text-center transition-all ${
+                        isSelectedSlot ? 'ring-2 ring-white scale-[1.02]' : ''
+                      } ${
                         isInProgress
-                          ? 'bg-[#111922] border-sky-400/60 text-sky-300 cursor-not-allowed'
-                          : isBooked
-                          ? 'bg-[#2A2016] border-[#F59E0B]/50 cursor-not-allowed opacity-90'
+                          ? 'bg-[#111922] border-sky-400/60 text-sky-300'
+                          : isPendingSlot
+                          ? 'bg-[#2A1D0D] border-[#F59E0B] text-[#FBBF24] shadow-md'
+                          : isConfirmedSlot
+                          ? 'bg-[#142318] border-[#25D366]/60 text-[#86efac]'
+                          : isCloudBooked
+                          ? 'bg-[#241315] border-amber-500/60 text-[#FDE68A]'
                           : isBlocked
                           ? 'bg-[#201515] border-[#ffb4ab]/40 text-[#ffb4ab]'
                           : 'bg-[#151719] hover:bg-[#1A1D20] border-white/10 text-[#86efac]'
                       }`}
                     >
                       <span className="text-sm font-black font-mono block">{time}</span>
-                      <span className="text-[9px] uppercase font-bold mt-1 block">
-                        {isInProgress ? 'Em Andamento' : isBooked ? 'Ocupado' : isBlocked ? 'Não Trabalha' : 'Livre'}
+                      <span className="text-[10px] font-bold mt-1 block truncate">
+                        {activeAppt
+                          ? activeAppt.clientName
+                          : isCloudBooked
+                          ? 'Reservado (Nuvem)'
+                          : isBlocked
+                          ? 'Bloqueado'
+                          : 'Livre'}
                       </span>
+                      {activeAppt && (
+                        <span className="text-[9px] uppercase font-black mt-0.5 block opacity-90">
+                          {isInProgress
+                            ? 'Em Andamento'
+                            : isPendingSlot
+                            ? 'Aguardando'
+                            : 'Confirmado'}
+                        </span>
+                      )}
                     </button>
                   );
                 })}
               </div>
+
+              {/* Interactive Drawer when clicking a booked or cloud-locked slot in Escala */}
+              {selectedScheduleSlot && (
+                <div className="p-4 rounded-2xl bg-[#151719] border border-[#F59E0B]/50 shadow-xl space-y-3 animate-in fade-in duration-150">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-[#F59E0B] block">
+                        Horário Selecionado na Escala · {selectedScheduleSlot.time}
+                      </span>
+                      {selectedScheduleSlot.appt ? (
+                        <>
+                          <h4 className="text-base font-black text-[#F3F4F6]">
+                            {selectedScheduleSlot.appt.clientName}
+                          </h4>
+                          <p className="text-xs text-[#9CA3AF]">
+                            {selectedScheduleSlot.appt.serviceName} · {formatCurrencyBRL(selectedScheduleSlot.appt.price)} · WhatsApp: {selectedScheduleSlot.appt.clientPhone}
+                          </p>
+                        </>
+                      ) : (
+                        <>
+                          <h4 className="text-sm font-black text-[#FDE68A]">
+                            Vaga travada na agenda da nuvem ({selectedScheduleSlot.orphanKey})
+                          </h4>
+                          <p className="text-xs text-[#9CA3AF]">
+                            Esta vaga consta como ocupada na agenda pública, mas não possui uma reserva ativa vinculada. Você pode liberá-la agora mesmo.
+                          </p>
+                        </>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedScheduleSlot(null)}
+                      className="p-1.5 rounded-lg bg-[#0C0D0E] text-[#9CA3AF] hover:text-white border border-white/10"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  {selectedScheduleSlot.appt ? (() => {
+                    const slotAppt = selectedScheduleSlot.appt!;
+                    const slotFee = resolveAppointmentFeeAmount(slotAppt, pixConfig);
+                    const slotSplitFee = slotFee > 0 && slotFee < slotAppt.price - 0.01;
+                    const slotPending = slotAppt.status === 'pending_approval';
+                    return (
+                      <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/[0.06]">
+                        {slotPending && (
+                          <>
+                            {slotSplitFee && (
+                              <button
+                                type="button"
+                                disabled={busyActionId === slotAppt.id}
+                                onClick={() => handleApproveWithPaymentMode(slotAppt.id, 'fee')}
+                                className="h-9 px-3 rounded-lg bg-[#F59E0B] hover:bg-[#D97706] text-[#0C0D0E] font-black text-xs flex items-center gap-1.5"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>Pago Taxa ({formatCurrencyBRL(slotFee)}) + Liberar</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={busyActionId === slotAppt.id}
+                              onClick={() => handleApproveWithPaymentMode(slotAppt.id, 'full')}
+                              className="h-9 px-3 rounded-lg bg-[#25D366] hover:bg-[#20ba59] text-[#052e16] font-black text-xs flex items-center gap-1.5"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>Pago Tudo + Liberar</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyActionId === slotAppt.id}
+                              onClick={() => handleApproveWithPaymentMode(slotAppt.id, 'none')}
+                              className="h-9 px-3 rounded-lg bg-[#1D2125] hover:bg-[#272c32] text-[#F3F4F6] border border-white/15 font-bold text-xs flex items-center gap-1.5"
+                            >
+                              <Unlock className="w-3.5 h-3.5 text-[#F59E0B]" />
+                              <span>Só Liberar</span>
+                            </button>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          disabled={busyActionId === slotAppt.id}
+                          onClick={() => handleToggleStatus(slotAppt.id, 'cancelled')}
+                          className="h-9 px-3 rounded-lg bg-[#241315] hover:bg-rose-950 text-[#ffb4ab] border border-rose-500/40 font-bold text-xs flex items-center gap-1.5"
+                        >
+                          <Ban className="w-3.5 h-3.5" />
+                          <span>{slotPending ? 'Negar e Liberar Vaga' : 'Cancelar e Liberar Vaga'}</span>
+                        </button>
+                        <a
+                          href={
+                            slotAppt.status === 'confirmed'
+                              ? formatClientApprovalWhatsAppUrl(slotAppt.clientPhone, slotAppt)
+                              : `https://wa.me/${(() => {
+                                  const d = slotAppt.clientPhone.replace(/\D/g, '');
+                                  return d.length <= 11 ? `55${d}` : d;
+                                })()}?text=${encodeURIComponent(
+                                  `Olá ${slotAppt.clientName}, falando sobre seu horário de ${slotAppt.time} na Barbearia IMPERADOR.`
+                                )}`
+                          }
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="h-9 px-3 rounded-lg bg-[#25D366] hover:bg-[#20ba59] text-[#052e16] font-bold text-xs flex items-center gap-1.5"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5 fill-current" />
+                          <span>WhatsApp</span>
+                        </a>
+                      </div>
+                    );
+                  })() : selectedScheduleSlot.orphanKey && onUnlockOrphanSlotKey ? (
+                    <div className="pt-2 border-t border-white/[0.06]">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const res = await onUnlockOrphanSlotKey(selectedScheduleSlot.orphanKey!);
+                          if (res.ok) {
+                            setSelectedScheduleSlot(null);
+                            notify('Vaga travada liberada na nuvem com sucesso!');
+                          } else {
+                            notify(res.error || 'Erro ao liberar vaga.', true);
+                          }
+                        }}
+                        className="h-9 px-4 rounded-lg bg-[#25D366] hover:bg-[#20ba59] text-[#052e16] font-black text-xs flex items-center gap-1.5"
+                      >
+                        <Unlock className="w-3.5 h-3.5" />
+                        <span>Liberar Vaga Travada na Agenda</span>
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              )}
             </div>
           </div>
         )}

@@ -36,6 +36,7 @@ import {
   subscribeToClientMyAppointments,
   reserveBookingSlotInCloud,
   getClientPrimaryCloudId,
+  isDeterministicClientCloudId,
   ensureClientProfileExistsInCloud,
   refreshPublicStorefrontFromServer,
   refreshAuthenticatedUserDataFromServer,
@@ -915,10 +916,11 @@ export default function App() {
   // Real-time listener on logged-in client's appointments so Admin approvals/cancellations appear immediately
   useEffect(() => {
     if (!currentUser) return;
-    const resolvedId =
-      auth.currentUser?.emailVerified && currentUser.id === auth.currentUser.uid
-        ? auth.currentUser.uid
-        : getClientPrimaryCloudId(currentUser);
+    const resolvedId = isDeterministicClientCloudId(currentUser.id)
+      ? currentUser.id
+      : auth.currentUser?.emailVerified && currentUser.id === auth.currentUser.uid
+      ? auth.currentUser.uid
+      : getClientPrimaryCloudId(currentUser);
     if (!resolvedId || !(resolvedId.startsWith('cli_p_') || resolvedId.startsWith('cli_e_'))) {
       return;
     }
@@ -1051,10 +1053,11 @@ export default function App() {
 
       const currClient = currentUserRef.current;
       if (currClient) {
-        const resolvedClientId =
-          activeFb?.emailVerified && currClient.id === activeFb.uid
-            ? activeFb.uid
-            : getClientPrimaryCloudId(currClient);
+        const resolvedClientId = isDeterministicClientCloudId(currClient.id)
+          ? currClient.id
+          : activeFb?.emailVerified && currClient.id === activeFb.uid
+          ? activeFb.uid
+          : getClientPrimaryCloudId(currClient);
         if (resolvedClientId.startsWith('cli_p_') || resolvedClientId.startsWith('cli_e_')) {
           const clientAppts = await fetchClientAppointmentsInCloud(resolvedClientId, true);
           if (clientAppts.length > 0) {
@@ -1169,6 +1172,9 @@ export default function App() {
 
   const resolveActiveClientCloudId = (client?: ClientUser | null): string | undefined => {
     if (!client) return undefined;
+    if (isDeterministicClientCloudId(client.id)) {
+      return client.id;
+    }
     if (auth.currentUser?.emailVerified && client.id === auth.currentUser.uid) {
       return auth.currentUser.uid;
     }
@@ -1184,10 +1190,11 @@ export default function App() {
           Boolean(s.clientEmail && cleanEmail && s.clientEmail.trim().toLowerCase() === cleanEmail) ||
           s.clientName.trim().toLowerCase() === user.name.trim().toLowerCase())
     );
-    const resolvedId =
-      auth.currentUser?.emailVerified && user.id === auth.currentUser.uid
-        ? user.id
-        : getClientPrimaryCloudId(user);
+    const resolvedId = isDeterministicClientCloudId(user.id)
+      ? user.id
+      : auth.currentUser?.emailVerified && user.id === auth.currentUser.uid
+      ? user.id
+      : getClientPrimaryCloudId(user);
     const normalizedUser: ClientUser = {
       ...user,
       id: resolvedId,
@@ -1306,8 +1313,16 @@ export default function App() {
   };
 
   const handleLogoutClient = () => {
+    const activeCurr = currentUserRef.current;
+    const isGoogleOnlyClientSession = Boolean(
+      userRole === 'client' &&
+        auth.currentUser &&
+        activeCurr &&
+        activeCurr.id === auth.currentUser.uid &&
+        !isDeterministicClientCloudId(activeCurr.id)
+    );
     setCurrentUser(null);
-    if (auth.currentUser) {
+    if (isGoogleOnlyClientSession) {
       signOutFirebase().catch(() => {});
     }
     try {
@@ -1359,11 +1374,6 @@ export default function App() {
       };
     }
 
-    setAppointments((prev) => [appt, ...prev]);
-    setCloudBookedSlotKeys((prev) => (prev.includes(slotKey) ? prev : [...prev, slotKey]));
-    setConfirmedAppointment(appt);
-
-    // Create live call notification for the designated master barber
     const paymentSummary = getWhatsAppPaymentSummaryLines(appt);
     const newNotif: BarberNotification = {
       id: `notif-${Date.now()}`,
@@ -1382,18 +1392,37 @@ export default function App() {
       createdAt: new Date().toISOString()
     };
 
-    setNotifications((prev) => [newNotif, ...prev]);
+    try {
+      await ensureClientProfileExistsInCloud(normalizedClient, barbersRef.current);
+      await createAppointmentInCloud(appt, barbersRef.current, normalizedClient);
+      await Promise.allSettled([
+        createNotificationInCloud(newNotif, barbersRef.current, resolvedClientId),
+        !lockResult.ok ? updateBookedSlotInCloud(slotKey, 'add') : Promise.resolve(),
+      ]);
+    } catch (err) {
+      console.warn('Erro ao salvar agendamento na nuvem:', err);
+      if (lockResult.ok) {
+        updateBookedSlotInCloud(slotKey, 'remove').catch(() => {});
+        setCloudBookedSlotKeys((prev) => prev.filter((k) => k !== slotKey));
+      }
+      return {
+        ok: false,
+        error:
+          'Não foi possível gravar seu agendamento na nuvem. Verifique sua internet e tente confirmar novamente.',
+      };
+    }
+
+    setAppointments((prev) => [appt, ...prev.filter((a) => a.id !== appt.id)]);
+    setCloudBookedSlotKeys((prev) => (prev.includes(slotKey) ? prev : [...prev, slotKey]));
+    setConfirmedAppointment(appt);
+    setNotifications((prev) => [newNotif, ...prev.filter((n) => n.id !== newNotif.id)]);
     setLiveCallToast(newNotif);
 
-    // Play real audio chime so the chosen professional/system receives the alert with sound
     playNotificationChime();
-
-    // Auto-dismiss floating toast after 12 seconds
     setTimeout(() => {
       setLiveCallToast((curr) => (curr?.id === newNotif.id ? null : curr));
     }, 12000);
 
-    // Accrue loyalty points to client user and sync with registeredClients list
     const earnedPoints = Math.round(appt.price);
     setCurrentUser((prev) =>
       prev
@@ -1414,18 +1443,10 @@ export default function App() {
           : c
       )
     );
-
-    try {
-      await ensureClientProfileExistsInCloud(normalizedClient, barbersRef.current);
-      await Promise.allSettled([
-        createAppointmentInCloud(appt, barbersRef.current, normalizedClient),
-        createNotificationInCloud(newNotif, barbersRef.current, resolvedClientId),
-        !lockResult.ok ? updateBookedSlotInCloud(slotKey, 'add') : Promise.resolve(),
-        earnedPoints > 0 ? incrementClientPointsInCloud(resolvedClientId, earnedPoints) : Promise.resolve(),
-      ]);
-    } catch (err) {
-      console.warn('Erro ao finalizar sincronização do agendamento na nuvem:', err);
+    if (earnedPoints > 0) {
+      incrementClientPointsInCloud(resolvedClientId, earnedPoints).catch(() => {});
     }
+
     return { ok: true };
   };
 
@@ -1632,8 +1653,21 @@ export default function App() {
   };
 
   // Cloud sync wrappers for Admin & Barber actions
-  const handleSyncAppointmentsChange = (nextAppts: Appointment[]) => {
-    const prevMap = new Map(appointmentsRef.current.map((a) => [a.id, a]));
+  const handleSyncAppointmentsChange = async (
+    nextAppts: Appointment[]
+  ): Promise<{ ok: boolean; requiresAuth?: boolean; error?: string }> => {
+    if (!auth.currentUser?.emailVerified) {
+      return {
+        ok: false,
+        requiresAuth: true,
+        error:
+          'Conecte sua conta Google no botão "Conectar Google Agora" acima para liberar ou negar agendamentos na nuvem.',
+      };
+    }
+
+    const previousAppts = appointmentsRef.current;
+    const previousSlotKeys = cloudBookedSlotKeys;
+    const prevMap = new Map(previousAppts.map((a) => [a.id, a]));
     setAppointments(nextAppts);
 
     const keysToUnlock = new Set<string>();
@@ -1647,35 +1681,67 @@ export default function App() {
       setCloudBookedSlotKeys((prev) => prev.filter((k) => !keysToUnlock.has(k)));
     }
 
-    if (!auth.currentUser?.emailVerified) return;
+    try {
+      const ops: Promise<void>[] = [];
+      for (const next of nextAppts) {
+        const prev = prevMap.get(next.id);
+        if (!prev) continue;
+        const diff: Record<string, unknown> = {};
+        if (next.status !== prev.status) diff.status = next.status;
+        if (next.paymentStatus !== prev.paymentStatus) diff.paymentStatus = next.paymentStatus;
+        if (next.pixStatus !== prev.pixStatus) diff.pixStatus = next.pixStatus;
+        if (next.paymentMethod !== prev.paymentMethod) diff.paymentMethod = next.paymentMethod;
+        if (next.paymentType !== prev.paymentType) diff.paymentType = next.paymentType;
+        if (next.pixAmount !== prev.pixAmount) diff.pixAmount = next.pixAmount;
+        if (next.clientPaymentChoice !== prev.clientPaymentChoice) {
+          diff.clientPaymentChoice = next.clientPaymentChoice;
+        }
+        if (JSON.stringify(next.resultPhotos || []) !== JSON.stringify(prev.resultPhotos || [])) {
+          diff.resultPhotos = next.resultPhotos || [];
+        }
+        if (Object.keys(diff).length > 0) {
+          ops.push(updateAppointmentFieldsInCloud(next.id, diff));
+        }
+        if (next.status === 'cancelled' && prev.status !== 'cancelled') {
+          ops.push(
+            updateBookedSlotInCloud(
+              makeBookedSlotKey(next.barberId, next.date, next.time),
+              'remove'
+            ).catch(() => {})
+          );
+        }
+      }
+      await Promise.all(ops);
+      return { ok: true };
+    } catch (err) {
+      console.warn('Erro ao atualizar agendamento na nuvem:', err);
+      setAppointments(previousAppts);
+      setCloudBookedSlotKeys(previousSlotKeys);
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      const isPermErr = rawMsg.toLowerCase().includes('permission') || rawMsg.toLowerCase().includes('insufficient');
+      return {
+        ok: false,
+        requiresAuth: isPermErr,
+        error: isPermErr
+          ? 'Sua conta Google conectada não tem permissão para alterar este agendamento. Conecte o Gmail autorizado da barbearia.'
+          : 'Falha ao salvar alteração na nuvem. Verifique sua conexão e tente novamente.',
+      };
+    }
+  };
 
-    for (const next of nextAppts) {
-      const prev = prevMap.get(next.id);
-      if (!prev) continue;
-      const diff: Record<string, unknown> = {};
-      if (next.status !== prev.status) diff.status = next.status;
-      if (next.paymentStatus !== prev.paymentStatus) diff.paymentStatus = next.paymentStatus;
-      if (next.pixStatus !== prev.pixStatus) diff.pixStatus = next.pixStatus;
-      if (next.paymentMethod !== prev.paymentMethod) diff.paymentMethod = next.paymentMethod;
-      if (next.paymentType !== prev.paymentType) diff.paymentType = next.paymentType;
-      if (next.pixAmount !== prev.pixAmount) diff.pixAmount = next.pixAmount;
-      if (next.clientPaymentChoice !== prev.clientPaymentChoice) {
-        diff.clientPaymentChoice = next.clientPaymentChoice;
-      }
-      if (JSON.stringify(next.resultPhotos || []) !== JSON.stringify(prev.resultPhotos || [])) {
-        diff.resultPhotos = next.resultPhotos || [];
-      }
-      if (Object.keys(diff).length > 0) {
-        updateAppointmentFieldsInCloud(next.id, diff).catch((err) =>
-          console.warn('Erro ao atualizar agendamento na nuvem:', err)
-        );
-      }
-      if (next.status === 'cancelled' && prev.status !== 'cancelled') {
-        updateBookedSlotInCloud(
-          makeBookedSlotKey(next.barberId, next.date, next.time),
-          'remove'
-        ).catch(() => {});
-      }
+  const handleUnlockOrphanSlotKey = async (
+    slotKey: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      await updateBookedSlotInCloud(slotKey, 'remove');
+      setCloudBookedSlotKeys((prev) => prev.filter((k) => k !== slotKey));
+      return { ok: true };
+    } catch (err) {
+      console.warn('Erro ao liberar vaga travada:', err);
+      return {
+        ok: false,
+        error: 'Não foi possível liberar esta vaga na nuvem agora.',
+      };
     }
   };
 
@@ -2250,6 +2316,7 @@ export default function App() {
       <Suspense fallback={<div className="min-h-screen bg-[#0C0D0E] flex items-center justify-center"><PortalLoadingFallback /></div>}>
         <BarberPortalScreen
           currentBarber={loggedBarber}
+          barbers={barbers}
           onExit={() => {
             setLoggedBarber(null);
             setUserRole('client');
@@ -2261,6 +2328,7 @@ export default function App() {
           onUpdateNotifications={handleSyncNotificationsChange}
           blockedSlots={blockedSlots}
           bookedSlotKeys={cloudBookedSlotKeys}
+          onUnlockOrphanSlotKey={handleUnlockOrphanSlotKey}
           onUpdateBlockedSlots={handleUpdateBlockedSlotsSync}
           baseTimeSlots={baseTimeSlots}
           blockedClients={blockedClients}
@@ -2275,6 +2343,7 @@ export default function App() {
           onSendClientPhoto={handleSendClientPhoto}
           onOpenShareModal={() => setIsShareModalOpen(true)}
           isCloudConnected={Boolean(firebaseUser?.emailVerified)}
+          connectedCloudEmail={firebaseUser?.email || null}
           onRefreshCloudData={handleRefreshCloudData}
           isRefreshingCloud={isRefreshingCloud}
           lastCloudSyncAt={lastCloudSyncAt}

@@ -1150,18 +1150,32 @@ export async function ensureClientProfileExistsInCloud(
   clientOwner: ClientUser,
   barbers: Barber[]
 ): Promise<string> {
+  const deterministicFromOwner = isDeterministicClientCloudId(clientOwner?.id)
+    ? clientOwner.id
+    : getClientPrimaryCloudId(clientOwner);
   const uid =
-    auth.currentUser?.emailVerified && auth.currentUser?.uid
+    isDeterministicClientCloudId(deterministicFromOwner)
+      ? deterministicFromOwner
+      : auth.currentUser?.emailVerified && auth.currentUser?.uid
       ? auth.currentUser.uid
-      : isDeterministicClientCloudId(clientOwner?.id)
-      ? clientOwner.id
-      : getClientPrimaryCloudId(clientOwner);
+      : deterministicFromOwner;
   if (!uid) return '';
+
+  const safeName =
+    (clientOwner.name || '').trim().length >= 2
+      ? clientOwner.name.trim()
+      : `${(clientOwner.name || 'Cliente').trim()} VIP`;
 
   if (isDeterministicClientCloudId(uid)) {
     const snap = await getDoc(doc(db, 'clients', uid)).catch(() => null);
     if (!snap || !snap.exists()) {
-      await upsertClientProfileInCloud({ ...clientOwner, id: uid }, barbers);
+      const res = await upsertClientProfileInCloud(
+        { ...clientOwner, id: uid, name: safeName },
+        barbers
+      );
+      if (!res.ok) {
+        throw new Error(res.error || 'Falha ao criar cadastro do cliente na nuvem.');
+      }
     }
   }
   return uid;
@@ -1172,15 +1186,19 @@ export async function createAppointmentInCloud(
   barbers: Barber[],
   clientOwner?: ClientUser | null
 ): Promise<void> {
-  const uid =
-    auth.currentUser?.emailVerified && auth.currentUser?.uid
-      ? auth.currentUser.uid
-      : isDeterministicClientCloudId(clientOwner?.id)
-      ? clientOwner!.id
-      : clientOwner
-      ? getClientPrimaryCloudId(clientOwner)
-      : '';
-  if (!uid) return;
+  const deterministicFromOwner = clientOwner
+    ? isDeterministicClientCloudId(clientOwner.id)
+      ? clientOwner.id
+      : getClientPrimaryCloudId(clientOwner)
+    : '';
+  const uid = isDeterministicClientCloudId(deterministicFromOwner)
+    ? deterministicFromOwner
+    : auth.currentUser?.emailVerified && auth.currentUser?.uid
+    ? auth.currentUser.uid
+    : deterministicFromOwner;
+  if (!uid) {
+    throw new Error('Identificação do cliente ausente para salvar agendamento na nuvem.');
+  }
 
   if (clientOwner && isDeterministicClientCloudId(uid)) {
     await ensureClientProfileExistsInCloud({ ...clientOwner, id: uid }, barbers);
@@ -1280,12 +1298,11 @@ export async function createNotificationInCloud(
   barbers: Barber[],
   clientOwnerId?: string | null
 ): Promise<void> {
-  const uid =
-    auth.currentUser?.emailVerified && auth.currentUser?.uid
-      ? auth.currentUser.uid
-      : isDeterministicClientCloudId(clientOwnerId)
-      ? clientOwnerId!
-      : '';
+  const uid = isDeterministicClientCloudId(clientOwnerId)
+    ? clientOwnerId!
+    : auth.currentUser?.emailVerified && auth.currentUser?.uid
+    ? auth.currentUser.uid
+    : '';
   if (!uid) return;
   const docId = sanitizeFirestoreId(notif.id);
   try {
