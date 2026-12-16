@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { CheckCircle2, X, Clock, Scissors, MessageCircle, Check, PhoneCall, ExternalLink, Paperclip, AlertCircle, QrCode, Copy, Calendar } from 'lucide-react';
+import { CheckCircle2, X, Clock, Scissors, MessageCircle, Check, PhoneCall, ExternalLink, Paperclip, AlertCircle, Copy, Calendar } from 'lucide-react';
 import { Appointment, Barber, AtelierConfig } from '../types';
 import {
   formatCurrencyBRL,
@@ -254,12 +254,12 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
               </div>
             </div>
 
-            {/* Pix Key / Number */}
-            {appointment.price > 0 && pixConfig?.key && (
+            {/* Pix Key / Recipient (shown concisely when expanded Pix card is closed) */}
+            {appointment.price > 0 && pixConfig?.key && !showPixCard && (
               <div className="pt-2 border-t border-white/[0.06] flex items-center justify-between gap-2">
                 <div className="min-w-0">
                   <span className="text-[10px] uppercase font-bold text-[#9CA3AF] block">
-                    Número / Chave Pix ({pixConfig.keyType === 'phone' ? 'Celular' : pixConfig.keyType.toUpperCase()}):
+                    Chave Pix · {pixConfig.merchantName}
                   </span>
                   <strong className="font-mono text-xs text-[#FBBF24] break-all">
                     {pixConfig.key}
@@ -275,7 +275,7 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
                   className="px-2.5 py-1.5 rounded-md bg-[#151719] hover:bg-[#25292e] border border-[#F59E0B]/40 text-[#FBBF24] text-[11px] font-bold flex items-center gap-1 shrink-0"
                 >
                   {copiedPixKey ? <Check className="w-3 h-3 text-[#25D366]" /> : <Copy className="w-3 h-3" />}
-                  <span>{copiedPixKey ? 'Copiado!' : 'Copiar Pix'}</span>
+                  <span>{copiedPixKey ? 'Copiado!' : 'Copiar Chave'}</span>
                 </button>
               </div>
             )}
@@ -356,7 +356,7 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
                   <div className="flex items-start gap-2">
                     <Paperclip className="w-4 h-4 text-[#25D366] shrink-0 mt-0.5" />
                     <span>
-                      Marcado como <strong className="text-white">Serviço Pago</strong>! Ao abrir o WhatsApp abaixo, anexe a foto ou PDF do comprovante na conversa.
+                      Marcado como <strong className="text-white">Serviço Pago</strong>. Envie o comprovante no WhatsApp abaixo.
                     </span>
                   </div>
                   <button
@@ -364,8 +364,8 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
                     onClick={() => setShowPixCard((prev) => !prev)}
                     className="text-[10px] font-bold text-[#FBBF24] hover:underline shrink-0 flex items-center gap-1"
                   >
-                    <QrCode className="w-3 h-3" />
-                    <span>{showPixCard ? 'Ocultar Pix' : 'Ver QR Pix'}</span>
+                    <Copy className="w-3 h-3" />
+                    <span>{showPixCard ? 'Ocultar Pix' : 'Ver Chave / Código'}</span>
                   </button>
                 </div>
               )}
@@ -375,7 +375,7 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
                   <div className="flex items-start gap-2">
                     <Clock className="w-4 h-4 text-[#F59E0B] shrink-0 mt-0.5" />
                     <span>
-                      Marcado como <strong className="text-white">Serviço Ainda Não Pago</strong>. A mensagem no WhatsApp avisará que o pagamento será feito depois/no local.
+                      Marcado como <strong className="text-white">Serviço Ainda Não Pago</strong>.
                     </span>
                   </div>
                   <button
@@ -383,8 +383,8 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
                     onClick={() => setShowPixCard((prev) => !prev)}
                     className="text-[10px] font-bold text-[#FBBF24] hover:underline shrink-0 flex items-center gap-1"
                   >
-                    <QrCode className="w-3 h-3" />
-                    <span>{showPixCard ? 'Ocultar Pix' : 'Pagar Pix'}</span>
+                    <Copy className="w-3 h-3" />
+                    <span>{showPixCard ? 'Ocultar Pix' : 'Pagar no Pix'}</span>
                   </button>
                 </div>
               )}
