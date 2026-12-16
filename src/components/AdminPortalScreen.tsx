@@ -3390,11 +3390,22 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                   onChange={(e) => setSelectedScheduleDate(e.target.value)}
                   className="w-full h-11 md:h-10 px-3.5 bg-[#151719] border border-white/10 rounded-xl text-[#F3F4F6] text-base md:text-xs font-bold focus:border-[#F59E0B] focus:outline-none"
                 >
-                  {datesList.map((d) => (
-                    <option key={d.dateStr} value={d.dateStr}>
-                      {d.label} ({d.dateStr})
-                    </option>
-                  ))}
+                  {datesList.map((d) => {
+                    const dayBookingsCount = appointments.filter(
+                      (a) =>
+                        a.date === d.dateStr &&
+                        (a.status === 'pending_approval' || a.status === 'confirmed' || a.status === 'in_progress') &&
+                        (selectedScheduleBarberId === 'all' ||
+                          a.barberId === selectedScheduleBarberId ||
+                          a.barberId === 'any-master' ||
+                          a.barberId === 'any-barber')
+                    ).length;
+                    return (
+                      <option key={d.dateStr} value={d.dateStr}>
+                        {d.label} ({d.dateStr}){dayBookingsCount > 0 ? ` — ${dayBookingsCount} marcado(s)` : ''}
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
 
@@ -3417,11 +3428,16 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
               </div>
             </div>
 
-            {/* Slot Grid */}
+            {/* Slot Grid (ADM-only: shows client initials + name on each booked slot) */}
             <div className="space-y-2">
-              <span className="text-xs font-bold text-[#F3F4F6]">
-                Grade de Horários ({selectedScheduleDate}):
-              </span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold text-[#F3F4F6]">
+                  Grade de Horários ({selectedScheduleDate}):
+                </span>
+                <span className="text-[10px] font-semibold text-[#FBBF24]">
+                  Visão exclusiva ADM: iniciais de quem fechou cada horário
+                </span>
+              </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
                 {currentSlotAvailabilities.map((slot) => {
@@ -3430,12 +3446,46 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                   const isInProgress = slot.status === 'in_progress';
                   const isBlocked = slot.status === 'blocked';
 
+                  const matchedAppt =
+                    (slot.appointmentId
+                      ? appointments.find((a) => a.id === slot.appointmentId)
+                      : undefined) ||
+                    appointments.find(
+                      (a) =>
+                        (a.status === 'pending_approval' ||
+                          a.status === 'confirmed' ||
+                          a.status === 'in_progress') &&
+                        a.date === selectedScheduleDate &&
+                        a.time === slot.time &&
+                        (selectedScheduleBarberId === 'all' ||
+                          a.barberId === selectedScheduleBarberId ||
+                          a.barberId === 'any-master' ||
+                          a.barberId === 'any-barber')
+                    );
+
+                  const clientFullName = (
+                    matchedAppt?.clientName ||
+                    slot.bookedBy ||
+                    ''
+                  ).trim();
+
+                  const clientInitials = (() => {
+                    if (!clientFullName || clientFullName === 'Cliente Agendado') return '?';
+                    const parts = clientFullName.split(/\s+/).filter(Boolean);
+                    if (parts.length === 1) return parts[0].charAt(0).toUpperCase();
+                    return `${parts[0].charAt(0)}${parts[1].charAt(0)}`.toUpperCase();
+                  })();
+
+                  const isPendingSlot = matchedAppt?.status === 'pending_approval';
+
                   return (
                     <div
                       key={slot.time}
                       onClick={() => {
                         if (isBooked || isInProgress) {
-                          notify(`Horário ${slot.time} (${isInProgress ? 'Em Andamento' : 'Reservado'}) com ${slot.bookedBy || 'Cliente'}. Use a aba "Agendamentos" para gerenciar.`);
+                          notify(
+                            `Horário ${slot.time} fechado por ${clientFullName || 'Cliente'} (${isInProgress ? 'Em Andamento' : isPendingSlot ? 'Aguardando Liberação' : 'Confirmado'}). Use a aba "Agendamentos" para gerenciar.`
+                          );
                         } else {
                           handleToggleBlockSlot(slot.time, isBlocked);
                         }
@@ -3446,14 +3496,32 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                           : isInProgress
                           ? 'bg-[#111922] border-sky-400/60'
                           : isBooked
-                          ? 'bg-[#2A2016] border-[#F59E0B]/50'
+                          ? isPendingSlot
+                            ? 'bg-[#2A1D0D] border-[#F59E0B]/70'
+                            : 'bg-[#142318] border-[#25D366]/55'
                           : 'bg-[#201515] border-[#ffb4ab]/30 opacity-80'
                       }`}
                     >
-                      <div className="flex items-center justify-between mb-1">
-                        <strong className="text-base font-black font-mono text-[#F3F4F6]">
-                          {slot.time}
-                        </strong>
+                      <div className="flex items-center justify-between gap-1.5 mb-1.5">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <strong className="text-base font-black font-mono text-[#F3F4F6]">
+                            {slot.time}
+                          </strong>
+                          {(isBooked || isInProgress) && (
+                            <span
+                              title={`Fechado por ${clientFullName || 'Cliente'}`}
+                              className={`w-7 h-7 rounded-lg font-black text-xs flex items-center justify-center shrink-0 shadow-sm border ${
+                                isInProgress
+                                  ? 'bg-sky-400 text-[#0C0D0E] border-sky-200/60'
+                                  : isPendingSlot
+                                  ? 'bg-[#F59E0B] text-[#0C0D0E] border-[#FDE68A]/70'
+                                  : 'bg-[#25D366] text-[#052e16] border-[#86efac]/70'
+                              }`}
+                            >
+                              {clientInitials}
+                            </span>
+                          )}
+                        </div>
 
                         {isAvailable && (
                           <span className="text-[9px] font-bold uppercase text-[#86efac] bg-[#86efac]/10 px-1.5 py-0.5 rounded flex items-center gap-1">
@@ -3463,16 +3531,22 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                         )}
 
                         {isInProgress && (
-                          <span className="text-[9px] font-bold uppercase text-sky-300 bg-sky-500/20 px-1.5 py-0.5 rounded flex items-center gap-1 border border-sky-400/40">
+                          <span className="text-[9px] font-bold uppercase text-sky-300 bg-sky-500/20 px-1.5 py-0.5 rounded flex items-center gap-1 border border-sky-400/40 shrink-0">
                             <Scissors className="w-2.5 h-2.5 animate-pulse" />
-                            Em Andamento
+                            Atendendo
                           </span>
                         )}
 
                         {isBooked && (
-                          <span className="text-[9px] font-bold uppercase text-[#FBBF24] bg-[#F59E0B]/20 px-1.5 py-0.5 rounded flex items-center gap-1 border border-[#F59E0B]/30">
+                          <span
+                            className={`text-[9px] font-bold uppercase px-1.5 py-0.5 rounded flex items-center gap-1 border shrink-0 ${
+                              isPendingSlot
+                                ? 'text-[#FBBF24] bg-[#F59E0B]/20 border-[#F59E0B]/40'
+                                : 'text-[#86efac] bg-[#25D366]/15 border-[#25D366]/40'
+                            }`}
+                          >
                             <UserCheck className="w-2.5 h-2.5" />
-                            Ocupado
+                            {isPendingSlot ? 'Pendente' : 'Fechado'}
                           </span>
                         )}
 
@@ -3484,14 +3558,14 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                         )}
                       </div>
 
-                      <div className="text-[10px] text-[#9CA3AF] truncate">
+                      <div className="text-[11px] text-[#9CA3AF] truncate">
                         {(isBooked || isInProgress) && (
-                          <span className={isInProgress ? 'text-sky-300' : 'text-[#FBBF24]'}>
-                            {slot.bookedBy} · {slot.serviceName}
+                          <span className={isInProgress ? 'text-sky-300 font-bold' : isPendingSlot ? 'text-[#FBBF24] font-bold' : 'text-[#86efac] font-bold'}>
+                            {clientFullName || 'Cliente Agendado'} · {matchedAppt?.serviceName || slot.serviceName}
                           </span>
                         )}
-                        {isBlocked && <span className="text-[#ffb4ab]/80">Bloqueado (clique p/ liberar)</span>}
-                        {isAvailable && <span className="text-[#9CA3AF] group-hover:text-[#F3F4F6]">Clique para bloquear</span>}
+                        {isBlocked && <span className="text-[#ffb4ab]/80 text-[10px]">Bloqueado (clique p/ liberar)</span>}
+                        {isAvailable && <span className="text-[#9CA3AF] text-[10px] group-hover:text-[#F3F4F6]">Clique para bloquear</span>}
                       </div>
                     </div>
                   );
