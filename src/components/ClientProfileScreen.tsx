@@ -501,14 +501,16 @@ export const ClientProfileScreen: React.FC<ClientProfileScreenProps> = ({
                             {appt.serviceName}
                           </h3>
                           <span
-                            className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${
+                            className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-sm ${
                               appt.status === 'completed'
                                 ? 'bg-[#142318] text-[#86efac] border border-[#25D366]/30'
                                 : appt.status === 'in_progress'
                                 ? 'bg-sky-500/15 text-sky-300 border border-sky-400/30'
                                 : appt.status === 'cancelled'
                                 ? 'bg-red-950/60 text-red-300 border border-red-500/30'
-                                : 'bg-[#F59E0B]/15 text-[#FBBF24] border border-[#F59E0B]/30'
+                                : appt.status === 'pending_approval'
+                                ? 'bg-[#F59E0B]/20 text-[#FBBF24] border border-[#F59E0B]/40'
+                                : 'bg-[#25D366]/15 text-[#86efac] border border-[#25D366]/35'
                             }`}
                           >
                             {appt.status === 'completed'
@@ -517,6 +519,8 @@ export const ClientProfileScreen: React.FC<ClientProfileScreenProps> = ({
                               ? 'Em Atendimento'
                               : appt.status === 'cancelled'
                               ? 'Cancelado'
+                              : appt.status === 'pending_approval'
+                              ? 'Aguardando Liberação'
                               : 'Confirmado'}
                           </span>
                           {appt.coveredByVipPlan && (

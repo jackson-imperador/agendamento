@@ -96,10 +96,10 @@ export function computeSlotAvailability(
   blockedSlots: BlockedSlot[]
 ): SlotAvailability[] {
   return baseSlots.map((time) => {
-    // 1. Check if booked or currently in progress by a client
+    // 1. Check if reserved (pending_approval), confirmed, or currently in progress by a client
     const bookedAppt = appointments.find(
       (a) =>
-        (a.status === 'confirmed' || a.status === 'in_progress') &&
+        (a.status === 'pending_approval' || a.status === 'confirmed' || a.status === 'in_progress') &&
         a.date === date &&
         a.time === time &&
         (barberId === 'any-master' ||
@@ -115,7 +115,10 @@ export function computeSlotAvailability(
         time,
         status: bookedAppt.status === 'in_progress' ? 'in_progress' : 'booked',
         bookedBy: bookedAppt.clientName,
-        serviceName: bookedAppt.serviceName,
+        serviceName:
+          bookedAppt.status === 'pending_approval'
+            ? 'Reservado · Aguardando Liberação'
+            : bookedAppt.serviceName,
         appointmentId: bookedAppt.id
       };
     }
@@ -198,7 +201,8 @@ export function countClientsAhead(
   barberId?: string
 ): { totalAhead: number; inProgressCount: number; confirmedAheadCount: number } {
   const activeOnDate = appointments.filter((a) => {
-    const isActive = a.status === 'confirmed' || a.status === 'in_progress';
+    const isActive =
+      a.status === 'pending_approval' || a.status === 'confirmed' || a.status === 'in_progress';
     const matchesDate = a.date === date;
     const matchesBarber =
       !barberId ||
@@ -211,7 +215,7 @@ export function countClientsAhead(
 
   const inProgressList = activeOnDate.filter((a) => a.status === 'in_progress');
   const confirmedBeforeTarget = activeOnDate.filter(
-    (a) => a.status === 'confirmed' && a.time < targetTime
+    (a) => (a.status === 'confirmed' || a.status === 'pending_approval') && a.time < targetTime
   );
 
   // Deduplicate by id in case in_progress is also before targetTime
@@ -300,6 +304,7 @@ export type WhatsAppAppointmentPayload = {
   paymentStatus?: 'pending' | 'paid';
   clientPaymentChoice?: 'paid_with_receipt' | 'not_paid';
   coveredByVipPlan?: boolean;
+  status?: 'pending_approval' | 'confirmed' | 'in_progress' | 'completed' | 'cancelled';
 };
 
 export function getWhatsAppPaymentSummaryLines(appointment: WhatsAppAppointmentPayload): {
@@ -432,8 +437,14 @@ export function formatBarberWhatsAppMessage(appointment: WhatsAppAppointmentPayl
       ? 'R$ 0,00 (Quitado)'
       : `*${formatCurrencyBRL(p.remainingAmount)}* _(cobrar na barbearia)_`;
 
+  const isPendingApproval = appointment.status === 'pending_approval' || !appointment.status;
+  const headerLine = isPendingApproval
+    ? `⏳ *RESERVA AGUARDANDO SUA LIBERAÇÃO - BARBEARIA IMPERADOR* 👑\n` +
+      `_(Cliente reservou o horário e aguarda sua confirmação após conferir o pagamento)_`
+    : `🚨 *NOVO AGENDAMENTO - BARBEARIA IMPERADOR* 👑`;
+
   return (
-    `🚨 *NOVO AGENDAMENTO - BARBEARIA IMPERADOR* 👑\n` +
+    `${headerLine}\n` +
     `*${p.headlineStatus}*\n\n` +
     `💈 *Barbeiro*: ${appointment.barberName || 'NEM BARBEIRO'}\n` +
     `👤 *Cliente*: ${appointment.clientName}\n` +
@@ -449,7 +460,7 @@ export function formatBarberWhatsAppMessage(appointment: WhatsAppAppointmentPayl
     `• *Falta Pagar*: ${remainingValueDisplay}\n` +
     (p.receiptLine ? `📎 *Comprovante / Obs*: ${p.receiptLine}\n` : '') +
     `\n🔖 *Código*: #${appointment.id}\n` +
-    `_Notificação automática · Barbearia IMPERADOR (@imperador.corte11)._`
+    `_Confira e libere este horário no Painel da Barbearia._`
   );
 }
 
@@ -465,6 +476,44 @@ export function formatBarberWhatsAppUrl(
   }
 
   const msg = formatBarberWhatsAppMessage(appointment);
+  return `https://wa.me/${fullPhone}?text=${encodeURIComponent(msg)}`;
+}
+
+export function formatClientApprovalWhatsAppMessage(
+  appointment: WhatsAppAppointmentPayload
+): string {
+  const p = getWhatsAppPaymentSummaryLines(appointment);
+  const paymentLine = p.isVipFree
+    ? 'Incluso no Plano VIP Ativo'
+    : p.isVerifiedPaid || p.isPaidDeclaration
+    ? p.isPartialPaid
+      ? `Pago parcial (${formatCurrencyBRL(p.paidAmount)}) · Restante ${formatCurrencyBRL(p.remainingAmount)} na barbearia`
+      : `Pago (${formatCurrencyBRL(p.paidAmount)})`
+    : `A pagar na barbearia (${formatCurrencyBRL(appointment.price)})`;
+
+  return (
+    `✅ *HORÁRIO CONFIRMADO E LIBERADO!*\n` +
+    `*Barbearia IMPERADOR* 👑\n\n` +
+    `Olá *${appointment.clientName}*! Seu agendamento foi conferido e *CONFIRMADO* com sucesso:\n\n` +
+    `✂️ *Serviço*: ${appointment.serviceName}\n` +
+    `💈 *Barbeiro*: ${appointment.barberName || 'NEM BARBEIRO'}\n` +
+    `📅 *Data e Hora*: ${appointment.dateFormatted} às *${appointment.time}*\n` +
+    `💳 *Pagamento*: ${paymentLine}\n\n` +
+    `Te esperamos na barbearia! Qualquer dúvida é só responder por aqui.`
+  );
+}
+
+export function formatClientApprovalWhatsAppUrl(
+  clientPhone?: string,
+  appointment?: WhatsAppAppointmentPayload
+): string {
+  const cleanPhone = (clientPhone || '').replace(/\D/g, '');
+  if (!cleanPhone) return '';
+  const fullPhone = cleanPhone.length <= 11 ? `55${cleanPhone}` : cleanPhone;
+  if (!appointment) {
+    return `https://wa.me/${fullPhone}`;
+  }
+  const msg = formatClientApprovalWhatsAppMessage(appointment);
   return `https://wa.me/${fullPhone}?text=${encodeURIComponent(msg)}`;
 }
 

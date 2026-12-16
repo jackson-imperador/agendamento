@@ -73,10 +73,10 @@ export const AppointmentsScreen: React.FC<AppointmentsScreenProps> = ({
   }, [appointments, currentUser]);
 
   const upcomingAppointments = personalAppointments.filter(
-    (a) => a.status === 'confirmed' || a.status === 'in_progress'
+    (a) => a.status === 'pending_approval' || a.status === 'confirmed' || a.status === 'in_progress'
   );
   const pastAppointments = personalAppointments.filter(
-    (a) => a.status !== 'confirmed' && a.status !== 'in_progress'
+    (a) => a.status !== 'pending_approval' && a.status !== 'confirmed' && a.status !== 'in_progress'
   );
 
   // Live slot availability for the selected date & barber
@@ -152,7 +152,7 @@ export const AppointmentsScreen: React.FC<AppointmentsScreenProps> = ({
 
   const activeQueueCount = useMemo(() => {
     return appointments.filter((a) => {
-      const isActive = a.status === 'confirmed' || a.status === 'in_progress';
+      const isActive = a.status === 'pending_approval' || a.status === 'confirmed' || a.status === 'in_progress';
       const matchesDate = a.date === selectedDate;
       const matchesBarber =
         selectedBarberId === 'all' || a.barberId === 'any-master' || a.barberId === selectedBarberId;
@@ -518,6 +518,7 @@ export const AppointmentsScreen: React.FC<AppointmentsScreenProps> = ({
           ) : (
             upcomingAppointments.map((appt) => {
               const isInProgress = appt.status === 'in_progress';
+              const isPendingApproval = appt.status === 'pending_approval';
               const paymentSummary = getWhatsAppPaymentSummaryLines(appt);
               const assignedBarber = barbers.find((b) => b.id === appt.barberId);
               const targetWaPhone =
@@ -532,7 +533,9 @@ export const AppointmentsScreen: React.FC<AppointmentsScreenProps> = ({
                   className={`relative rounded-xl p-5 md:p-6 shadow-xl space-y-4 overflow-hidden border ${
                     isInProgress
                       ? 'bg-[#111922] border-sky-400/50'
-                      : 'bg-[#151719] border-[#F59E0B]/30'
+                      : isPendingApproval
+                      ? 'bg-[#1C160C] border-[#F59E0B]/50'
+                      : 'bg-[#151719] border-[#25D366]/35'
                   }`}
                 >
                   {/* Corner highlight */}
@@ -549,13 +552,24 @@ export const AppointmentsScreen: React.FC<AppointmentsScreenProps> = ({
                           className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-sm flex items-center gap-1.5 ${
                             isInProgress
                               ? 'bg-sky-500/20 text-sky-300 border border-sky-400/40'
-                              : 'bg-[#F59E0B]/15 text-[#F59E0B] border border-[#F59E0B]/30'
+                              : isPendingApproval
+                              ? 'bg-[#F59E0B]/20 text-[#FBBF24] border border-[#F59E0B]/45'
+                              : 'bg-[#25D366]/15 text-[#86efac] border border-[#25D366]/35'
                           }`}
                         >
                           {isInProgress && (
                             <span className="w-1.5 h-1.5 rounded-full bg-sky-400 animate-ping" />
                           )}
-                          <span>{isInProgress ? 'Em Andamento Agora' : 'Confirmado'}</span>
+                          {isPendingApproval && (
+                            <span className="w-1.5 h-1.5 rounded-full bg-[#F59E0B] animate-pulse" />
+                          )}
+                          <span>
+                            {isInProgress
+                              ? 'Em Andamento Agora'
+                              : isPendingApproval
+                              ? 'Aguardando Liberação'
+                              : 'Confirmado e Liberado'}
+                          </span>
                         </span>
                         <span className="text-xs font-mono text-[#9CA3AF]">
                           Código: {appt.id}
@@ -564,6 +578,11 @@ export const AppointmentsScreen: React.FC<AppointmentsScreenProps> = ({
                       <h2 className="text-lg md:text-xl font-extrabold text-[#F3F4F6] mt-1">
                         {appt.serviceName}
                       </h2>
+                      {isPendingApproval && (
+                        <p className="text-[11px] text-[#FDE68A] mt-1">
+                          Pré-reserva bloqueada para você. Envie o comprovante no WhatsApp para o barbeiro liberar.
+                        </p>
+                      )}
                     </div>
 
                     <div className="text-right">

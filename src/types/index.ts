@@ -52,7 +52,7 @@ export interface Appointment {
   time: string;
   price: number;
   durationMinutes: number;
-  status: 'confirmed' | 'in_progress' | 'completed' | 'cancelled';
+  status: 'pending_approval' | 'confirmed' | 'in_progress' | 'completed' | 'cancelled';
   paymentMethod?: 'pix' | 'presencial';
   paymentType?: 'sinal' | 'total' | 'presencial';
   pixAmount?: number;

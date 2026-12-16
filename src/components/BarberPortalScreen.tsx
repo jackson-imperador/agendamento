@@ -29,6 +29,7 @@ import {
   generateDatesList,
   playNotificationChime,
   formatBarberWhatsAppUrl,
+  formatClientApprovalWhatsAppUrl,
   getWhatsAppPaymentSummaryLines
 } from '../utils/formatters';
 import { DEFAULT_VIP_PLANS, INITIAL_VIP_SUBSCRIBERS } from '../data/barberData';
@@ -95,7 +96,7 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
 }) => {
   const vipPlans = vipConfig?.plans && vipConfig.plans.length > 0 ? vipConfig.plans : DEFAULT_VIP_PLANS;
   const [activeTab, setActiveTab] = useState<'agenda' | 'chamadas' | 'financeiro' | 'horarios' | 'clientes'>('chamadas');
-  const [dateFilter, setDateFilter] = useState<'all' | 'today' | 'upcoming'>('all');
+  const [dateFilter, setDateFilter] = useState<'all' | 'pending_approval' | 'today' | 'upcoming'>('all');
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   const notify = (msg: string) => {
@@ -119,7 +120,15 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
     });
   }, [appointments, currentBarber]);
 
+  const myPendingApprovalCount = useMemo(
+    () => myAppointments.filter((a) => a.status === 'pending_approval').length,
+    [myAppointments]
+  );
+
   const filteredMyAppointments = useMemo(() => {
+    if (dateFilter === 'pending_approval') {
+      return myAppointments.filter((a) => a.status === 'pending_approval');
+    }
     if (dateFilter === 'today') {
       return myAppointments.filter((a) => a.date === todayLocalStr);
     }
@@ -150,16 +159,43 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
     notify('Todas as chamadas foram marcadas como lidas.');
   };
 
-  const handleToggleStatus = (appointmentId: string, newStatus: 'confirmed' | 'in_progress' | 'completed' | 'cancelled') => {
+  const handleToggleStatus = (
+    appointmentId: string,
+    newStatus: 'pending_approval' | 'confirmed' | 'in_progress' | 'completed' | 'cancelled'
+  ) => {
     const updated = appointments.map((a) => (a.id === appointmentId ? { ...a, status: newStatus } : a));
     onUpdateAppointments(updated);
     const labelMap: Record<string, string> = {
-      confirmed: 'Confirmado',
+      pending_approval: 'Aguardando Liberação',
+      confirmed: 'Confirmado e Liberado',
       in_progress: 'Em Andamento',
       completed: 'Concluído',
-      cancelled: 'Cancelado'
+      cancelled: 'Cancelado (Horário liberado na agenda)'
     };
     notify(`Status alterado para "${labelMap[newStatus] || newStatus}".`);
+  };
+
+  const handleApproveAndRelease = (appointmentId: string, markPaid = false) => {
+    const updated = appointments.map((a) =>
+      a.id === appointmentId
+        ? {
+            ...a,
+            status: 'confirmed' as const,
+            ...(markPaid ? { pixStatus: 'paid' as const, paymentStatus: 'paid' as const } : {}),
+          }
+        : a
+    );
+    onUpdateAppointments(updated);
+    if (notifications.some((n) => n.appointmentId === appointmentId && !n.read)) {
+      onUpdateNotifications(
+        notifications.map((n) => (n.appointmentId === appointmentId ? { ...n, read: true } : n))
+      );
+    }
+    notify(
+      markPaid
+        ? 'Pago e horário LIBERADO! Envie a confirmação no WhatsApp do cliente.'
+        : 'Horário confirmado e LIBERADO! Envie a confirmação no WhatsApp do cliente.'
+    );
   };
 
   const handleAttachServicePhoto = async (appointmentId: string, file: File) => {
@@ -214,7 +250,7 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
   const myEarnedCommission = completedRevenue * commissionRate;
 
   const confirmedRevenue = myAppointments
-    .filter((a) => a.status === 'confirmed' || a.status === 'in_progress')
+    .filter((a) => a.status === 'pending_approval' || a.status === 'confirmed' || a.status === 'in_progress')
     .reduce((sum, a) => sum + a.price, 0);
   const myProjectedCommission = confirmedRevenue * commissionRate;
 
@@ -362,10 +398,12 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
           <div className="p-4 rounded-xl bg-[#151719] border border-white/[0.08] shadow-md">
             <span className="text-[10px] uppercase font-bold text-[#9CA3AF] block">Minha Agenda Total</span>
             <strong className="text-xl font-black font-mono text-[#F3F4F6]">
-              {myAppointments.filter((a) => a.status === 'confirmed' || a.status === 'in_progress').length} ativos
+              {myAppointments.filter((a) => a.status === 'pending_approval' || a.status === 'confirmed' || a.status === 'in_progress').length} ativos
             </strong>
             <span className="text-[10px] text-[#F59E0B] block mt-0.5">
-              {myAppointments.filter((a) => a.status === 'in_progress').length > 0
+              {myPendingApprovalCount > 0
+                ? `${myPendingApprovalCount} aguardando liberação`
+                : myAppointments.filter((a) => a.status === 'in_progress').length > 0
                 ? `${myAppointments.filter((a) => a.status === 'in_progress').length} em andamento agora`
                 : 'Confirmados no sistema'}
             </span>
@@ -505,11 +543,16 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
 
                   const cleanPhone = notif.clientPhone.replace(/\D/g, '');
                   const fullPhone = cleanPhone.length <= 11 ? `55${cleanPhone}` : cleanPhone;
+                  const isPendingMatching = matchingAppt?.status === 'pending_approval';
+                  const isConfirmedMatching = matchingAppt?.status === 'confirmed';
                   const replyMsg =
                     `Olá, ${notif.clientName}! Aqui é o ${currentBarber.name} da Barbearia IMPERADOR. ` +
-                    `Recebi seu agendamento para ${notif.dateFormatted} às ${notif.time} (${notif.serviceName}). ` +
-                    `Situação do pagamento: ${notifPaySummary.statusLabel}. Te espero na cadeira!`;
-                  const whatsappLink = `https://wa.me/${fullPhone}?text=${encodeURIComponent(replyMsg)}`;
+                    `Recebi sua pré-reserva para ${notif.dateFormatted} às ${notif.time} (${notif.serviceName}). ` +
+                    `Situação do pagamento: ${notifPaySummary.statusLabel}.`;
+                  const whatsappLink =
+                    isConfirmedMatching && matchingAppt
+                      ? formatClientApprovalWhatsAppUrl(matchingAppt.clientPhone, matchingAppt)
+                      : `https://wa.me/${fullPhone}?text=${encodeURIComponent(replyMsg)}`;
 
                   const isPaidNotif = matchingAppt ? (matchingAppt.paymentStatus === 'paid' || matchingAppt.pixStatus === 'paid') : false;
                   const notifVipValidation = validateAppointmentVipCoverage(
@@ -519,7 +562,7 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
                       clientPhone: notif.clientPhone,
                       serviceName: notif.serviceName,
                       date: notif.date,
-                      status: 'confirmed'
+                      status: 'pending_approval'
                     },
                     vipSubscribers,
                     appointments,
@@ -530,7 +573,9 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
                     <div
                       key={notif.id}
                       className={`p-4 rounded-xl border transition-all ${
-                        !notif.read
+                        isPendingMatching
+                          ? 'bg-[#221A0E] border-[#F59E0B]/55 shadow-lg'
+                          : !notif.read
                           ? 'bg-[#181d19] border-[#25D366]/40 shadow-lg'
                           : 'bg-[#151719] border-white/[0.06] opacity-80'
                       }`}
@@ -547,6 +592,11 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
                             <span className="text-[11px] font-mono text-[#F59E0B] bg-[#F59E0B]/10 px-2 py-0.5 rounded">
                               {notif.time} · {notif.dateFormatted}
                             </span>
+                            {isPendingMatching && (
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-[#F59E0B]/20 text-[#FBBF24] border border-[#F59E0B]/40">
+                                Aguardando Liberação
+                              </span>
+                            )}
                           </div>
 
                           <p className="text-xs text-[#9CA3AF]">
@@ -607,7 +657,18 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
                           )}
                         </div>
 
-                        <div className="flex items-center gap-2 shrink-0">
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          {isPendingMatching && matchingAppt && (
+                            <button
+                              type="button"
+                              onClick={() => handleApproveAndRelease(matchingAppt.id, !isPaidNotif)}
+                              className="h-9 px-3.5 rounded-lg bg-[#25D366] hover:bg-[#20ba59] text-[#052e16] font-black text-xs flex items-center gap-1.5 shadow-md transition-transform active:scale-[0.98]"
+                            >
+                              <CheckCircle2 className="w-4 h-4" />
+                              <span>{isPaidNotif ? 'Liberar Horário' : 'Pago ✓ + Liberar'}</span>
+                            </button>
+                          )}
+
                           {/* Direct WhatsApp Call to Client */}
                           <a
                             href={whatsappLink}
@@ -616,7 +677,7 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
                             className="h-9 px-3.5 rounded-lg bg-[#25D366] hover:bg-[#20ba59] text-[#0C0D0E] font-bold text-xs uppercase tracking-wider flex items-center gap-1.5 shadow-md transition-transform active:scale-[0.98]"
                           >
                             <MessageCircle className="w-4 h-4 fill-current" />
-                            <span>Responder no WhatsApp</span>
+                            <span>{isConfirmedMatching ? 'Confirmar Cliente (Zap)' : 'Responder no WhatsApp'}</span>
                           </a>
 
                           {!notif.read && (
@@ -651,16 +712,22 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
                 </p>
               </div>
 
-              <div className="flex items-center gap-1 bg-[#0C0D0E] p-1 rounded-lg border border-white/10">
-                {(['all', 'today', 'upcoming'] as const).map((filter) => (
+              <div className="flex items-center gap-1 bg-[#0C0D0E] p-1 rounded-lg border border-white/10 overflow-x-auto">
+                {(['all', 'pending_approval', 'today', 'upcoming'] as const).map((filter) => (
                   <button
                     key={filter}
                     onClick={() => setDateFilter(filter)}
-                    className={`px-3 py-1 rounded text-[11px] font-bold transition-all ${
+                    className={`px-3 py-1 rounded text-[11px] font-bold transition-all whitespace-nowrap ${
                       dateFilter === filter ? 'bg-[#F59E0B] text-[#0C0D0E]' : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
                     }`}
                   >
-                    {filter === 'all' ? 'Todos' : filter === 'today' ? 'Hoje' : 'Futuros'}
+                    {filter === 'all'
+                      ? 'Todos'
+                      : filter === 'pending_approval'
+                      ? `Aguardando (${myPendingApprovalCount})`
+                      : filter === 'today'
+                      ? 'Hoje'
+                      : 'Futuros'}
                   </button>
                 ))}
               </div>
@@ -676,8 +743,12 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
                 {filteredMyAppointments.map((appt) => {
                   const cleanPhone = appt.clientPhone.replace(/\D/g, '');
                   const fullPhone = cleanPhone.length <= 11 ? `55${cleanPhone}` : cleanPhone;
-                  const zapMsg = `Olá ${appt.clientName}, tudo pronto para nosso atendimento na Barbearia IMPERADOR às ${appt.time}? Já deixei sua cadeira reservada!`;
-                  const zapUrl = `https://wa.me/${fullPhone}?text=${encodeURIComponent(zapMsg)}`;
+                  const isPendingApproval = appt.status === 'pending_approval';
+                  const zapMsg = `Olá ${appt.clientName}, tudo pronto para nosso atendimento na Barbearia IMPERADOR às ${appt.time}?`;
+                  const zapUrl =
+                    appt.status === 'confirmed'
+                      ? formatClientApprovalWhatsAppUrl(appt.clientPhone, appt)
+                      : `https://wa.me/${fullPhone}?text=${encodeURIComponent(zapMsg)}`;
 
                   const isPaid = appt.paymentStatus === 'paid' || appt.pixStatus === 'paid';
                   const vipValidation = validateAppointmentVipCoverage(
@@ -690,10 +761,12 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
                   return (
                     <div
                       key={appt.id}
-                      className={`p-4 rounded-xl bg-[#151719] border transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs ${
-                        vipValidation.hasActivePlan && vipValidation.coverageStatus === 'included'
-                          ? 'border-[#F59E0B]/40 hover:border-[#F59E0B]/70'
-                          : 'border-white/[0.08] hover:border-white/20'
+                      className={`p-4 rounded-xl border transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs ${
+                        isPendingApproval
+                          ? 'bg-[#1E180E] border-[#F59E0B]/60'
+                          : vipValidation.hasActivePlan && vipValidation.coverageStatus === 'included'
+                          ? 'bg-[#151719] border-[#F59E0B]/40 hover:border-[#F59E0B]/70'
+                          : 'bg-[#151719] border-white/[0.08] hover:border-white/20'
                       }`}
                     >
                       <div className="space-y-2 flex-1">
@@ -703,18 +776,23 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
                             {appt.dateFormatted} às {appt.time}
                           </span>
                           <span
-                            className={`text-[9px] font-bold uppercase px-2 py-0.5 rounded-full flex items-center gap-1 ${
+                            className={`text-[9px] font-bold uppercase px-2 py-0.5 rounded-sm flex items-center gap-1 ${
                               appt.status === 'completed'
                                 ? 'bg-[#86efac]/15 text-[#86efac]'
                                 : appt.status === 'cancelled'
                                 ? 'bg-[#ffb4ab]/15 text-[#ffb4ab]'
                                 : appt.status === 'in_progress'
                                 ? 'bg-sky-500/20 text-sky-300 border border-sky-400/40'
-                                : 'bg-[#F59E0B]/15 text-[#F59E0B]'
+                                : isPendingApproval
+                                ? 'bg-[#F59E0B]/20 text-[#FBBF24] border border-[#F59E0B]/50'
+                                : 'bg-[#25D366]/15 text-[#86efac]'
                             }`}
                           >
                             {appt.status === 'in_progress' && (
                               <span className="w-1.5 h-1.5 rounded-full bg-sky-400 animate-ping" />
+                            )}
+                            {isPendingApproval && (
+                              <span className="w-1.5 h-1.5 rounded-full bg-[#F59E0B] animate-pulse" />
                             )}
                             <span>
                               {appt.status === 'completed'
@@ -723,6 +801,8 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
                                 ? 'Cancelado'
                                 : appt.status === 'in_progress'
                                 ? 'Em Andamento'
+                                : isPendingApproval
+                                ? 'Aguardando Liberação'
                                 : 'Confirmado'}
                             </span>
                           </span>
@@ -857,42 +937,65 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2 shrink-0 pt-2 sm:pt-0">
+                        {isPendingApproval && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleApproveAndRelease(appt.id, false)}
+                              className="h-9 px-3 rounded-lg bg-[#25D366] hover:bg-[#20ba59] text-[#052e16] font-black text-xs flex items-center gap-1.5"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>Confirmar e Liberar</span>
+                            </button>
+                            {!isPaid && (
+                              <button
+                                type="button"
+                                onClick={() => handleApproveAndRelease(appt.id, true)}
+                                className="h-9 px-3 rounded-lg bg-[#F59E0B] hover:bg-[#D97706] text-[#0C0D0E] font-black text-xs flex items-center gap-1.5"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>Pago ✓ + Liberar</span>
+                              </button>
+                            )}
+                          </>
+                        )}
+
                         <a
                           href={zapUrl}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="h-8 px-3 rounded-lg bg-[#25D366] hover:bg-[#20ba59] text-[#0C0D0E] font-bold text-xs flex items-center gap-1.5"
+                          className="h-9 px-3 rounded-lg bg-[#25D366] hover:bg-[#20ba59] text-[#0C0D0E] font-bold text-xs flex items-center gap-1.5"
                         >
                           <MessageCircle className="w-3.5 h-3.5 fill-current" />
-                          <span>WhatsApp</span>
+                          <span>{appt.status === 'confirmed' ? 'Confirmar Cliente (Zap)' : 'WhatsApp'}</span>
                         </a>
 
                         {appt.status === 'confirmed' && (
                           <button
                             onClick={() => handleToggleStatus(appt.id, 'in_progress')}
-                            className="h-8 px-3 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-400/40 font-bold text-xs flex items-center gap-1"
+                            className="h-9 px-3 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-400/40 font-bold text-xs flex items-center gap-1"
                           >
                             <Scissors className="w-3.5 h-3.5" />
                             <span>Em Andamento</span>
                           </button>
                         )}
 
-                        {appt.status !== 'completed' && appt.status !== 'cancelled' && (
+                        {appt.status !== 'completed' && appt.status !== 'cancelled' && !isPendingApproval && (
                           <button
                             onClick={() => handleToggleStatus(appt.id, 'completed')}
-                            className="h-8 px-3 rounded-lg bg-[#142318] hover:bg-[#1e3424] text-[#86efac] border border-[#86efac]/30 font-bold text-xs flex items-center gap-1"
+                            className="h-9 px-3 rounded-lg bg-[#142318] hover:bg-[#1e3424] text-[#86efac] border border-[#86efac]/30 font-bold text-xs flex items-center gap-1"
                           >
                             <CheckCircle2 className="w-3.5 h-3.5" />
                             <span>Concluir</span>
                           </button>
                         )}
 
-                        {(appt.status === 'confirmed' || appt.status === 'in_progress') && (
+                        {(isPendingApproval || appt.status === 'confirmed' || appt.status === 'in_progress') && (
                           <button
                             onClick={() => handleToggleStatus(appt.id, 'cancelled')}
-                            className="h-8 px-2.5 rounded-lg bg-[#0C0D0E] hover:bg-[#201515] text-[#ffb4ab] border border-white/10 text-xs"
+                            className="h-9 px-2.5 rounded-lg bg-[#0C0D0E] hover:bg-[#201515] text-[#ffb4ab] border border-white/10 text-xs font-bold"
                           >
-                            Cancelar
+                            {isPendingApproval ? 'Cancelar e Liberar Vaga' : 'Cancelar'}
                           </button>
                         )}
                       </div>
@@ -940,7 +1043,10 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
                     (b) => b.date === selectedBlockDate && b.time === time && (b.barberId === currentBarber.id || b.barberId === 'all')
                   );
                   const activeAppt = myAppointments.find(
-                    (a) => a.date === selectedBlockDate && a.time === time && (a.status === 'confirmed' || a.status === 'in_progress')
+                    (a) =>
+                      a.date === selectedBlockDate &&
+                      a.time === time &&
+                      (a.status === 'pending_approval' || a.status === 'confirmed' || a.status === 'in_progress')
                   );
                   const isCloudBooked = bookedSlotKeys.some((key) => {
                     const [bId, bDate, bTime] = key.split('|');

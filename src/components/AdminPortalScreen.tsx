@@ -54,7 +54,8 @@ import {
   generateDatesList,
   computeSlotAvailability,
   playNotificationChime,
-  getWhatsAppPaymentSummaryLines
+  getWhatsAppPaymentSummaryLines,
+  formatClientApprovalWhatsAppUrl
 } from '../utils/formatters';
 import { MetricsScreen } from './MetricsScreen';
 import { ClientsTab } from './ClientsTab';
@@ -308,7 +309,11 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
 
   // Appointments Filter
   const [appointmentSearch, setAppointmentSearch] = useState('');
-  const [appointmentStatusFilter, setAppointmentStatusFilter] = useState<'all' | 'confirmed' | 'in_progress' | 'completed' | 'cancelled'>('all');
+  const [appointmentStatusFilter, setAppointmentStatusFilter] = useState<'all' | 'pending_approval' | 'confirmed' | 'in_progress' | 'completed' | 'cancelled'>('all');
+  const pendingApprovalCount = useMemo(
+    () => appointments.filter((a) => a.status === 'pending_approval').length,
+    [appointments]
+  );
 
   // Schedule Tab state
   const datesList = useMemo(() => generateDatesList(), []);
@@ -754,7 +759,7 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
       const [barberId, date, time] = parts;
       const alreadyInAppointments = appointments.some(
         (a) =>
-          (a.status === 'confirmed' || a.status === 'in_progress') &&
+          (a.status === 'pending_approval' || a.status === 'confirmed' || a.status === 'in_progress') &&
           a.barberId === barberId &&
           a.date === date &&
           a.time === time
@@ -857,16 +862,46 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
   };
 
   // --- APPOINTMENTS ACTIONS ---
-  const handleToggleAppointmentStatus = (id: string, newStatus: 'confirmed' | 'in_progress' | 'completed' | 'cancelled') => {
+  const handleToggleAppointmentStatus = (
+    id: string,
+    newStatus: 'pending_approval' | 'confirmed' | 'in_progress' | 'completed' | 'cancelled'
+  ) => {
     const updated = appointments.map((a) => (a.id === id ? { ...a, status: newStatus } : a));
     onUpdateAppointments(updated);
     const labelMap: Record<string, string> = {
-      confirmed: 'Confirmado',
+      pending_approval: 'Aguardando Liberação',
+      confirmed: 'Confirmado e Liberado',
       in_progress: 'Em Andamento',
       completed: 'Concluído',
-      cancelled: 'Cancelado'
+      cancelled: 'Cancelado (Horário liberado na agenda)'
     };
     notify(`Status alterado para "${labelMap[newStatus] || newStatus}".`);
+  };
+
+  const handleApproveAndReleaseAppointment = (id: string, markAsPaid = false) => {
+    const updated = appointments.map((a) =>
+      a.id === id
+        ? {
+            ...a,
+            status: 'confirmed' as const,
+            ...(markAsPaid ? { pixStatus: 'paid' as const, paymentStatus: 'paid' as const } : {}),
+          }
+        : a
+    );
+    onUpdateAppointments(updated);
+    if (onUpdateNotifications) {
+      const hasUnreadMatch = notifications.some((n) => n.appointmentId === id && !n.read);
+      if (hasUnreadMatch) {
+        onUpdateNotifications(
+          notifications.map((n) => (n.appointmentId === id ? { ...n, read: true } : n))
+        );
+      }
+    }
+    notify(
+      markAsPaid
+        ? 'Pagamento confirmado e horário LIBERADO! Envie a confirmação no WhatsApp do cliente.'
+        : 'Horário confirmado e LIBERADO! Envie a confirmação no WhatsApp do cliente.'
+    );
   };
 
   const handleToggleAdminPaymentStatus = (id: string, currentlyPaid: boolean) => {
@@ -1514,14 +1549,24 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                     );
                     const cleanDigits = (n.clientPhone || '').replace(/\D/g, '');
                     const waPhone = cleanDigits.length <= 11 ? `55${cleanDigits}` : cleanDigits;
-                    const waHref = `https://wa.me/${waPhone}?text=${encodeURIComponent(
-                      `Olá ${n.clientName}! Recebemos seu agendamento na Barbearia IMPERADOR (${n.serviceName}) para ${n.dateFormatted} às ${n.time}. Situação do pagamento: ${paySummary.statusLabel}.`
-                    )}`;
+                    const isMatchingPending = matchingAppt?.status === 'pending_approval';
+                    const isMatchingConfirmed = matchingAppt?.status === 'confirmed';
+                    const isMatchingPaid = Boolean(
+                      matchingAppt && (matchingAppt.paymentStatus === 'paid' || matchingAppt.pixStatus === 'paid')
+                    );
+                    const waHref =
+                      isMatchingConfirmed && matchingAppt
+                        ? formatClientApprovalWhatsAppUrl(matchingAppt.clientPhone, matchingAppt)
+                        : `https://wa.me/${waPhone}?text=${encodeURIComponent(
+                            `Olá ${n.clientName}! Recebemos sua pré-reserva na Barbearia IMPERADOR (${n.serviceName}) para ${n.dateFormatted} às ${n.time}. Situação do pagamento: ${paySummary.statusLabel}.`
+                          )}`;
                     return (
                       <div
                         key={n.id}
                         className={`p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs ${
-                          !n.read
+                          isMatchingPending
+                            ? 'bg-[#221A0E] border-[#F59E0B]/55'
+                            : !n.read
                             ? 'bg-[#142318]/80 border-[#25D366]/45'
                             : 'bg-[#151719] border-white/[0.06] opacity-80'
                         }`}
@@ -1533,6 +1578,11 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                             <span className="font-mono text-[10px] text-[#FBBF24] bg-[#F59E0B]/10 px-1.5 py-0.5 rounded">
                               {n.dateFormatted} · {n.time}
                             </span>
+                            {isMatchingPending && (
+                              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#F59E0B]/20 text-[#FBBF24] border border-[#F59E0B]/40">
+                                Aguardando Liberação
+                              </span>
+                            )}
                             <span
                               className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${
                                 paySummary.isPaidDeclaration
@@ -1558,7 +1608,17 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                           </p>
                         </div>
 
-                        <div className="flex items-center gap-1.5 shrink-0">
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          {isMatchingPending && matchingAppt && (
+                            <button
+                              type="button"
+                              onClick={() => handleApproveAndReleaseAppointment(matchingAppt.id, !isMatchingPaid)}
+                              className="px-2.5 py-1.5 rounded-lg bg-[#25D366] hover:bg-[#20ba59] text-[#052e16] font-black text-[11px] flex items-center gap-1"
+                            >
+                              <CheckCircle2 className="w-3 h-3" />
+                              <span>{isMatchingPaid ? 'Liberar Horário' : 'Pago ✓ + Liberar'}</span>
+                            </button>
+                          )}
                           {cleanDigits.length >= 8 && (
                             <a
                               href={waHref}
@@ -1567,7 +1627,7 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                               className="px-2.5 py-1.5 rounded-lg bg-[#25D366] text-[#0C0D0E] font-bold text-[11px] flex items-center gap-1"
                             >
                               <MessageCircle className="w-3 h-3 fill-current" />
-                              <span>WhatsApp</span>
+                              <span>{isMatchingConfirmed ? 'Confirmar Cliente (Zap)' : 'WhatsApp'}</span>
                             </a>
                           )}
                           {!n.read && onUpdateNotifications && (
@@ -1600,7 +1660,13 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
       <div className="hidden md:block max-w-7xl mx-auto px-4 md:px-8 pt-4">
         <div className="flex items-center gap-2 border-b border-white/[0.08] pb-3 overflow-x-auto scrollbar-thin scrollbar-thumb-white/10">
           {[
-            { id: 'agendamentos', label: 'Agendamentos', icon: Calendar, badge: appointments.length },
+            {
+              id: 'agendamentos',
+              label: 'Agendamentos',
+              icon: Calendar,
+              badge: pendingApprovalCount > 0 ? `${pendingApprovalCount} pend.` : appointments.length,
+              isRedBadge: pendingApprovalCount > 0,
+            },
             { id: 'clientes', label: 'Clientes & Bloqueios', icon: Users, badge: blockedClients.length > 0 ? `${blockedClients.length} bloq.` : undefined, isRedBadge: blockedClients.length > 0 },
             { id: 'barbeiros', label: 'Barbeiros & Equipe (WhatsApp)', icon: Users, badge: localBarbers.length, isGreen: true },
             { id: 'servicos', label: 'Serviços & Preços', icon: Scissors, badge: localServices.length },
@@ -1667,6 +1733,7 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
               <div className="text-right text-xs text-[#86efac] flex items-center gap-1.5 font-semibold">
                 <TrendingUp className="w-4 h-4 shrink-0" />
                 <span>
+                  {pendingApprovalCount > 0 && `${pendingApprovalCount} aguardando liberação · `}
                   {appointments.filter((a) => a.status === 'confirmed').length} confirmados
                   {appointments.some((a) => a.status === 'in_progress') && ` · ${appointments.filter((a) => a.status === 'in_progress').length} em andamento`}
                 </span>
@@ -2721,6 +2788,26 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
               </div>
             </div>
 
+            {pendingApprovalCount > 0 && (
+              <div className="p-3.5 rounded-xl bg-[#221A0E] border border-[#F59E0B]/55 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-lg">
+                <div className="flex items-center gap-2.5">
+                  <Clock className="w-4 h-4 text-[#F59E0B] shrink-0" />
+                  <p className="text-xs font-bold text-[#F3F4F6]">
+                    {pendingApprovalCount} {pendingApprovalCount === 1 ? 'horário pré-reservado aguardando' : 'horários pré-reservados aguardando'} sua liberação após conferir o comprovante no WhatsApp.
+                  </p>
+                </div>
+                {appointmentStatusFilter !== 'pending_approval' && (
+                  <button
+                    type="button"
+                    onClick={() => setAppointmentStatusFilter('pending_approval')}
+                    className="h-9 px-3.5 rounded-lg bg-[#F59E0B] hover:bg-[#D97706] text-[#0C0D0E] font-black text-xs shrink-0 transition-colors"
+                  >
+                    Ver Aguardando ({pendingApprovalCount})
+                  </button>
+                )}
+              </div>
+            )}
+
             <div className="bg-[#151719] p-3 sm:p-4 rounded-xl sm:rounded-2xl border border-white/[0.08] flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 sm:gap-3">
               <div className="relative flex-1">
                 <Search className="w-4 h-4 absolute left-3 top-3 sm:top-2.5 text-[#9CA3AF]" />
@@ -2734,7 +2821,7 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
               </div>
 
               <div className="flex items-center gap-1 bg-[#0C0D0E] p-1 rounded-lg border border-white/10 w-full sm:w-auto overflow-x-auto scrollbar-none">
-                {(['all', 'confirmed', 'in_progress', 'completed', 'cancelled'] as const).map((status) => {
+                {(['all', 'pending_approval', 'confirmed', 'in_progress', 'completed', 'cancelled'] as const).map((status) => {
                   const countForStatus =
                     status === 'all'
                       ? appointments.length
@@ -2742,6 +2829,8 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                   const label =
                     status === 'all'
                       ? 'Todos'
+                      : status === 'pending_approval'
+                      ? 'Aguardando Liberação'
                       : status === 'confirmed'
                       ? 'Confirmados'
                       : status === 'in_progress'
@@ -2758,6 +2847,8 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                           ? status === 'in_progress'
                             ? 'bg-sky-500 text-[#0C0D0E] shadow-sm'
                             : 'bg-[#F59E0B] text-[#0C0D0E] shadow-sm'
+                          : status === 'pending_approval' && countForStatus > 0
+                          ? 'text-[#FBBF24] hover:text-[#F3F4F6]'
                           : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
                       }`}
                     >
@@ -2768,9 +2859,16 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                           }`}
                         />
                       )}
+                      {status === 'pending_approval' && countForStatus > 0 && (
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full animate-pulse ${
+                            appointmentStatusFilter === 'pending_approval' ? 'bg-[#0C0D0E]' : 'bg-[#F59E0B]'
+                          }`}
+                        />
+                      )}
                       <span>{label}</span>
-                      {status === 'in_progress' && countForStatus > 0 && (
-                        <span className="text-[10px] font-mono opacity-80">({countForStatus})</span>
+                      {(status === 'in_progress' || status === 'pending_approval') && countForStatus > 0 && (
+                        <span className="text-[10px] font-mono opacity-85">({countForStatus})</span>
                       )}
                     </button>
                   );
@@ -2788,6 +2886,10 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
               ) : (
                 filteredAppointments.map((appt) => {
                   const isPaid = appt.paymentStatus === 'paid' || appt.pixStatus === 'paid';
+                  const isPendingApproval = appt.status === 'pending_approval';
+                  const clientApprovalWaUrl = appt.clientPhone
+                    ? formatClientApprovalWhatsAppUrl(appt.clientPhone, appt)
+                    : '';
                   const vipValidation = validateAppointmentVipCoverage(
                     appt,
                     vipSubscribers,
@@ -2804,6 +2906,8 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                           ? 'bg-[#141815] border-[#86efac]/20'
                           : appt.status === 'in_progress'
                           ? 'bg-[#111922] border-sky-400/50 shadow-[0_0_18px_rgba(56,189,248,0.12)]'
+                          : isPendingApproval
+                          ? 'bg-[#1E180E] border-[#F59E0B]/60 shadow-[0_0_18px_rgba(245,158,11,0.12)]'
                           : 'bg-[#151719] border-white/10 hover:border-[#F59E0B]/40'
                       }`}
                     >
@@ -2821,21 +2925,28 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
 
                             <div className="flex items-center gap-1.5 shrink-0">
                               <span
-                                className={`text-[9px] font-bold uppercase px-2 py-0.5 rounded-full flex items-center gap-1 ${
+                                className={`text-[9px] font-bold uppercase px-2 py-0.5 rounded-sm flex items-center gap-1 ${
                                   appt.status === 'cancelled'
                                     ? 'bg-[#ffb4ab]/10 text-[#ffb4ab] border border-[#ffb4ab]/20'
                                     : appt.status === 'completed'
                                     ? 'bg-[#86efac]/10 text-[#86efac] border border-[#86efac]/20'
                                     : appt.status === 'in_progress'
                                     ? 'bg-sky-500/20 text-sky-300 border border-sky-400/40'
-                                    : 'bg-[#F59E0B]/10 text-[#F59E0B] border border-[#F59E0B]/20'
+                                    : isPendingApproval
+                                    ? 'bg-[#F59E0B]/20 text-[#FBBF24] border border-[#F59E0B]/50'
+                                    : 'bg-[#25D366]/15 text-[#86efac] border border-[#25D366]/35'
                                 }`}
                               >
                                 {appt.status === 'in_progress' && (
                                   <span className="w-1.5 h-1.5 rounded-full bg-sky-400 animate-ping" />
                                 )}
+                                {isPendingApproval && (
+                                  <span className="w-1.5 h-1.5 rounded-full bg-[#F59E0B] animate-pulse" />
+                                )}
                                 <span>
-                                  {appt.status === 'confirmed'
+                                  {isPendingApproval
+                                    ? 'Aguardando Liberação'
+                                    : appt.status === 'confirmed'
                                     ? 'Confirmado'
                                     : appt.status === 'in_progress'
                                     ? 'Em Andamento'
@@ -2847,7 +2958,7 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                                 </span>
                               </span>
                               <span
-                                className={`text-[9px] font-bold uppercase px-2 py-0.5 rounded-full ${
+                                className={`text-[9px] font-bold uppercase px-2 py-0.5 rounded-sm ${
                                   isPaid
                                     ? 'bg-[#86efac]/15 text-[#86efac] border border-[#86efac]/30'
                                     : 'bg-[#F59E0B]/15 text-[#F59E0B] border border-[#F59E0B]/30'
@@ -2870,7 +2981,7 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                             </div>
                             <div className="flex items-center gap-1.5">
                               <Calendar className="w-3.5 h-3.5 text-[#F59E0B] shrink-0" />
-                              <span className="font-mono text-[#F3F4F6]">
+                              <span className="font-mono text-[#F3F4F6] tabular-nums">
                                 {appt.dateFormatted || appt.date} às {appt.time}
                               </span>
                             </div>
@@ -2902,7 +3013,7 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                           <div className="flex items-center justify-between md:block md:text-right md:mr-2">
                             <span className="text-[10px] uppercase font-bold text-[#9CA3AF] md:hidden">Valor:</span>
                             <div>
-                              <span className="text-lg font-black font-mono text-[#FBBF24] block leading-tight">
+                              <span className="text-lg font-black font-mono text-[#FBBF24] block leading-tight tabular-nums">
                                 {formatCurrencyBRL(appt.price)}
                               </span>
                               {appt.specialDateFee && appt.specialDateFee > 0 && (
@@ -2914,10 +3025,45 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                           </div>
 
                           <div className="grid grid-cols-2 sm:flex flex-wrap items-center gap-2 w-full md:w-auto">
+                            {isPendingApproval && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => handleApproveAndReleaseAppointment(appt.id, false)}
+                                  className="h-11 md:h-9 px-3.5 rounded-xl md:rounded-lg bg-[#25D366] hover:bg-[#20ba59] text-[#052e16] text-xs font-black flex items-center justify-center gap-1.5 transition-all active:scale-95 shadow-md col-span-2 sm:col-span-1"
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  <span>Confirmar e Liberar</span>
+                                </button>
+                                {!isPaid && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleApproveAndReleaseAppointment(appt.id, true)}
+                                    className="h-11 md:h-9 px-3.5 rounded-xl md:rounded-lg bg-[#F59E0B] hover:bg-[#D97706] text-[#0C0D0E] text-xs font-black flex items-center justify-center gap-1.5 transition-all active:scale-95 shadow-md col-span-2 sm:col-span-1"
+                                  >
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                    <span>Pago ✓ + Liberar</span>
+                                  </button>
+                                )}
+                              </>
+                            )}
+
+                            {appt.status === 'confirmed' && clientApprovalWaUrl && (
+                              <a
+                                href={clientApprovalWaUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="h-11 md:h-9 px-3.5 rounded-xl md:rounded-lg bg-[#25D366] hover:bg-[#20ba59] text-[#052e16] text-xs font-black flex items-center justify-center gap-1.5 transition-all active:scale-95 shadow-md col-span-2 sm:col-span-1"
+                              >
+                                <MessageCircle className="w-3.5 h-3.5 fill-current" />
+                                <span>Confirmar Cliente (Zap)</span>
+                              </a>
+                            )}
+
                             {appt.status !== 'cancelled' && (
                               <button
                                 onClick={() => handleToggleAdminPaymentStatus(appt.id, isPaid)}
-                                className={`h-10 md:h-9 px-3 rounded-xl md:rounded-lg border text-xs font-bold flex items-center justify-center gap-1.5 transition-all active:scale-95 shadow-sm ${
+                                className={`h-11 md:h-9 px-3 rounded-xl md:rounded-lg border text-xs font-bold flex items-center justify-center gap-1.5 transition-all active:scale-95 shadow-sm ${
                                   isPaid
                                     ? 'bg-[#86efac]/15 hover:bg-[#86efac]/25 text-[#86efac] border-[#86efac]/40'
                                     : 'bg-[#F59E0B]/15 hover:bg-[#F59E0B]/25 text-[#FBBF24] border-[#F59E0B]/40'
@@ -2931,17 +3077,17 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                             {appt.status === 'confirmed' && (
                               <button
                                 onClick={() => handleToggleAppointmentStatus(appt.id, 'in_progress')}
-                                className="h-10 md:h-9 px-3 rounded-xl md:rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-400/40 text-xs font-bold flex items-center justify-center gap-1.5 transition-all active:scale-95 shadow-sm col-span-2 sm:col-span-1"
+                                className="h-11 md:h-9 px-3 rounded-xl md:rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-400/40 text-xs font-bold flex items-center justify-center gap-1.5 transition-all active:scale-95 shadow-sm col-span-2 sm:col-span-1"
                               >
                                 <Scissors className="w-3.5 h-3.5" />
                                 <span>Em Andamento</span>
                               </button>
                             )}
 
-                            {appt.status !== 'completed' && appt.status !== 'cancelled' && (
+                            {appt.status !== 'completed' && appt.status !== 'cancelled' && !isPendingApproval && (
                               <button
                                 onClick={() => handleToggleAppointmentStatus(appt.id, 'completed')}
-                                className="h-10 md:h-9 px-3.5 rounded-xl md:rounded-lg bg-[#1D2125] hover:bg-[#86efac]/20 text-[#86efac] border border-[#86efac]/30 text-xs font-bold flex items-center justify-center gap-1.5 transition-all active:scale-95 shadow-sm"
+                                className="h-11 md:h-9 px-3.5 rounded-xl md:rounded-lg bg-[#1D2125] hover:bg-[#86efac]/20 text-[#86efac] border border-[#86efac]/30 text-xs font-bold flex items-center justify-center gap-1.5 transition-all active:scale-95 shadow-sm"
                               >
                                 <CheckCircle2 className="w-3.5 h-3.5" />
                                 <span>Concluir</span>
@@ -2951,10 +3097,10 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                             {appt.status !== 'cancelled' && (
                               <button
                                 onClick={() => handleToggleAppointmentStatus(appt.id, 'cancelled')}
-                                className="h-10 md:h-9 px-3 rounded-xl md:rounded-lg bg-[#1D2125] hover:bg-[#ffb4ab]/20 text-[#ffb4ab] border border-[#ffb4ab]/30 text-xs font-bold flex items-center justify-center gap-1.5 transition-all active:scale-95"
+                                className="h-11 md:h-9 px-3 rounded-xl md:rounded-lg bg-[#1D2125] hover:bg-[#ffb4ab]/20 text-[#ffb4ab] border border-[#ffb4ab]/30 text-xs font-bold flex items-center justify-center gap-1.5 transition-all active:scale-95"
                               >
                                 <Ban className="w-3.5 h-3.5" />
-                                <span>Cancelar</span>
+                                <span>{isPendingApproval ? 'Cancelar e Liberar Vaga' : 'Cancelar'}</span>
                               </button>
                             )}
                           </div>
@@ -6192,7 +6338,13 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
       >
         <div className="flex items-center gap-1 overflow-x-auto scrollbar-none">
           {[
-            { id: 'agendamentos', label: 'Agenda', icon: Calendar, badge: appointments.length },
+            {
+              id: 'agendamentos',
+              label: 'Agenda',
+              icon: Calendar,
+              badge: pendingApprovalCount > 0 ? pendingApprovalCount : appointments.length,
+              isRedBadge: pendingApprovalCount > 0,
+            },
             { id: 'servicos', label: 'Serviços', icon: Scissors },
             { id: 'galeria', label: 'Fotos', icon: Camera },
             { id: 'barbeiros', label: 'Barbeiros', icon: Users },

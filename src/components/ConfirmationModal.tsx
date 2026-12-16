@@ -167,21 +167,31 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
         </button>
 
         <div className="p-4 sm:p-6 space-y-4">
-          {/* Focused Appointment Confirmation Header (no shop logo or home banner) */}
+          {/* Focused Appointment Reservation Header (no shop logo or home banner) */}
           <div className="text-center space-y-1.5 pr-6 pl-6">
             <div className="w-11 h-11 rounded-full bg-[#F59E0B]/15 border border-[#F59E0B]/40 flex items-center justify-center text-[#F59E0B] mx-auto">
-              <CheckCircle2 className="w-6 h-6" />
+              {appointment.status === 'pending_approval' ? (
+                <Clock className="w-6 h-6" />
+              ) : (
+                <CheckCircle2 className="w-6 h-6" />
+              )}
             </div>
             <h2 className="text-lg sm:text-xl font-extrabold tracking-tight text-[#F3F4F6]">
-              Agendamento Confirmado
+              {appointment.status === 'pending_approval'
+                ? 'Horário Pré-Reservado'
+                : 'Horário Confirmado e Liberado'}
             </h2>
             <p className="text-xs text-[#9CA3AF]">
-              Horário <strong className="text-[#F3F4F6]">{appointment.time}</strong> reservado na agenda.
+              {appointment.status === 'pending_approval' ? (
+                <>
+                  Horário <strong className="text-[#F3F4F6]">{appointment.time}</strong> travado para você. Envie no WhatsApp abaixo para a barbearia conferir e liberar.
+                </>
+              ) : (
+                <>
+                  Horário <strong className="text-[#F3F4F6]">{appointment.time}</strong> confirmado e liberado na agenda.
+                </>
+              )}
             </p>
-            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#142318] border border-[#25D366]/35 text-[10px] font-bold text-[#86efac]">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#25D366] animate-pulse" />
-              <span>Alerta automático enviado no painel de {appointment.barberName} e ADM</span>
-            </div>
           </div>
 
           {/* Clean Appointment Details Card */}
@@ -434,19 +444,12 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
             ref={whatsappBannerRef}
             className="p-4 rounded-xl bg-gradient-to-b from-[#142318] to-[#0c160f] border-2 border-[#25D366] text-xs space-y-3 shadow-[0_0_25px_rgba(37,211,102,0.15)] animate-in fade-in"
           >
-            <div className="flex items-center justify-between border-b border-[#25D366]/20 pb-2.5">
-              <div className="flex items-center gap-2">
-                <span className="relative flex h-3 w-3">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#25D366] opacity-75"></span>
-                  <span className="relative inline-flex rounded-full h-3 w-3 bg-[#25D366]"></span>
-                </span>
-                <strong className="text-[#86efac] font-black text-xs uppercase tracking-wide flex items-center gap-1.5">
-                  <span>Confirmar no WhatsApp do Barbeiro</span>
-                </strong>
-              </div>
-              <span className="text-[10px] font-mono font-bold text-[#25D366] bg-[#25D366]/10 px-2 py-0.5 rounded border border-[#25D366]/30 flex items-center gap-1">
-                <Check className="w-3 h-3 stroke-[3]" />
-                <span>{isDecisionPending ? 'Aguardando Confirmação' : 'Pronto p/ Envio'}</span>
+            <div className="flex items-center justify-between border-b border-[#25D366]/20 pb-2">
+              <strong className="text-[#86efac] font-black text-xs uppercase tracking-wide">
+                Enviar Comprovante / Aviso no WhatsApp
+              </strong>
+              <span className="text-[10px] font-mono font-bold text-[#25D366]">
+                {isDecisionPending ? 'Escolha acima' : 'Pronto p/ envio'}
               </span>
             </div>
 
@@ -509,7 +512,11 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
               </div>
 
               <div className="p-3 rounded-lg bg-[#054640]/50 border border-[#25D366]/20 text-[11px] text-[#E3E2E3] font-mono space-y-1 leading-relaxed">
-                <p className="font-bold text-[#86efac]">🚨 NOVO AGENDAMENTO - BARBEARIA IMPERADOR 👑</p>
+                <p className="font-bold text-[#FBBF24]">
+                  {appointment.status === 'pending_approval'
+                    ? '⏳ RESERVA AGUARDANDO SUA LIBERAÇÃO - BARBEARIA IMPERADOR 👑'
+                    : '🚨 NOVO AGENDAMENTO - BARBEARIA IMPERADOR 👑'}
+                </p>
                 <p className={`font-black ${
                   paymentSummary.isPaidDeclaration
                     ? paymentSummary.isPartialPaid

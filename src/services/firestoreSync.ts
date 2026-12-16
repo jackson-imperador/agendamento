@@ -541,6 +541,94 @@ export async function savePublicScheduleToCloud(params: {
   }
 }
 
+export interface SlotReservationResult {
+  ok: boolean;
+  alreadyTaken?: boolean;
+  currentBookedSlotKeys?: string[];
+  error?: string;
+}
+
+export async function reserveBookingSlotInCloud(
+  slotKey: string,
+  localBlockedSlots?: BlockedSlot[]
+): Promise<SlotReservationResult> {
+  if (!slotKey) return { ok: false, error: 'Horário inválido.' };
+  const parts = slotKey.split('|');
+  const [targetBarberId, targetDate, targetTime] = parts;
+  const scheduleRef = doc(db, 'public_storefront', 'schedule');
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(scheduleRef);
+      if (!snap.exists()) {
+        const localBlocked = (localBlockedSlots || []).some(
+          (b) =>
+            b.date === targetDate &&
+            b.time === targetTime &&
+            (b.barberId === 'all' || b.barberId === targetBarberId)
+        );
+        if (localBlocked) {
+          return { ok: false, alreadyTaken: true, currentBookedSlotKeys: [] };
+        }
+        tx.set(scheduleRef, {
+          docType: 'schedule',
+          bookedSlotKeys: [slotKey],
+          serverUpdatedAt: serverTimestamp(),
+        });
+        return { ok: true, currentBookedSlotKeys: [slotKey] };
+      }
+
+      const data = snap.data();
+      const existingKeys: string[] = Array.isArray(data.bookedSlotKeys)
+        ? data.bookedSlotKeys.filter((k: unknown): k is string => typeof k === 'string')
+        : [];
+
+      let cloudBlocked: BlockedSlot[] = [];
+      if (typeof data.blockedSlotsJson === 'string' && data.blockedSlotsJson.trim()) {
+        try {
+          const parsed = JSON.parse(data.blockedSlotsJson);
+          if (Array.isArray(parsed)) cloudBlocked = parsed;
+        } catch {
+          cloudBlocked = [];
+        }
+      }
+
+      const isBlockedBySchedule = [...cloudBlocked, ...(localBlockedSlots || [])].some(
+        (b) =>
+          b.date === targetDate &&
+          b.time === targetTime &&
+          (b.barberId === 'all' ||
+            b.barberId === targetBarberId ||
+            targetBarberId === 'any-master')
+      );
+
+      const anyMasterKey = `any-master|${targetDate}|${targetTime}`;
+      const isAlreadyBooked =
+        existingKeys.includes(slotKey) ||
+        (targetBarberId !== 'any-master' && existingKeys.includes(anyMasterKey));
+
+      if (isAlreadyBooked || isBlockedBySchedule) {
+        return {
+          ok: false,
+          alreadyTaken: true,
+          currentBookedSlotKeys: existingKeys,
+        };
+      }
+
+      const nextKeys = [...existingKeys, slotKey].slice(-1000);
+      tx.update(scheduleRef, {
+        bookedSlotKeys: nextKeys,
+        serverUpdatedAt: serverTimestamp(),
+      });
+      return { ok: true, currentBookedSlotKeys: nextKeys };
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn('Aviso na transação de reserva de horário:', error);
+    return { ok: false, error: message };
+  }
+}
+
 export async function updateBookedSlotInCloud(
   slotKey: string,
   action: 'add' | 'remove'
@@ -711,6 +799,26 @@ export async function fetchClientAppointmentsInCloud(clientId?: string | null): 
     console.warn('Aviso ao carregar agendamentos do cliente na nuvem:', err);
     return [];
   }
+}
+
+export function subscribeToClientMyAppointments(
+  clientId: string,
+  onAppointments: (appointments: Appointment[]) => void
+): Unsubscribe {
+  if (!isDeterministicClientCloudId(clientId)) {
+    return () => {};
+  }
+  return onSnapshot(
+    collection(db, 'clients', clientId, 'my_appointments'),
+    (snap) => {
+      const list = snap.docs.map((d) => mapDocToAppointment(d.data(), d.id));
+      list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+      onAppointments(list);
+    },
+    (error) => {
+      console.warn('Aviso ao sincronizar horários do cliente:', error);
+    }
+  );
 }
 
 async function syncClientLookupsInCloud(
@@ -989,9 +1097,17 @@ export async function updateAppointmentFieldsInCloud(
 
   try {
     await updateDoc(doc(db, 'appointments', docId), updatePayload);
-    if (canClientWrite) {
+    let resolvedClientOwnerId = clientOwnerId;
+    if (!isDeterministicClientCloudId(resolvedClientOwnerId) && isVerified) {
+      const apptSnap = await getDoc(doc(db, 'appointments', docId)).catch(() => null);
+      const docOwnerUid = apptSnap?.exists() ? String(apptSnap.data()?.ownerUid || '') : '';
+      if (isDeterministicClientCloudId(docOwnerUid)) {
+        resolvedClientOwnerId = docOwnerUid;
+      }
+    }
+    if (isDeterministicClientCloudId(resolvedClientOwnerId)) {
       await updateDoc(
-        doc(db, 'clients', clientOwnerId!, 'my_appointments', docId),
+        doc(db, 'clients', resolvedClientOwnerId!, 'my_appointments', docId),
         updatePayload
       ).catch(() => {});
     }

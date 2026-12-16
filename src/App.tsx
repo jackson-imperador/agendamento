@@ -33,6 +33,8 @@ import {
   createClientPhotoInCloud,
   adminResetClientPasswordInCloud,
   fetchClientAppointmentsInCloud,
+  subscribeToClientMyAppointments,
+  reserveBookingSlotInCloud,
   getClientPrimaryCloudId,
 } from './services/firestoreSync';
 import { Header } from './components/Header';
@@ -896,6 +898,29 @@ export default function App() {
     return unsub;
   }, [firebaseUser, firebaseEmailNormalized, isCloudStaffOrAdmin]);
 
+  // Real-time listener on logged-in client's appointments so Admin approvals/cancellations appear immediately
+  useEffect(() => {
+    if (!currentUser) return;
+    const resolvedId =
+      auth.currentUser?.emailVerified && currentUser.id === auth.currentUser.uid
+        ? auth.currentUser.uid
+        : getClientPrimaryCloudId(currentUser);
+    if (!resolvedId || !(resolvedId.startsWith('cli_p_') || resolvedId.startsWith('cli_e_'))) {
+      return;
+    }
+    const unsub = subscribeToClientMyAppointments(resolvedId, (cloudAppts) => {
+      setAppointments((prev) => {
+        const map = new Map<string, Appointment>();
+        for (const a of prev) map.set(a.id, a);
+        for (const a of cloudAppts) map.set(a.id, a);
+        return Array.from(map.values()).sort((a, b) =>
+          (b.createdAt || '').localeCompare(a.createdAt || '')
+        );
+      });
+    });
+    return unsub;
+  }, [currentUser?.id, currentUser?.phone, currentUser?.email]);
+
   // Effective blocked slots merging manual blocks + anonymized cloud booked slots across all phones
   const effectiveBlockedSlots = useMemo<BlockedSlot[]>(() => {
     const extraBooked: BlockedSlot[] = [];
@@ -905,7 +930,7 @@ export default function App() {
       const [barberId, date, time] = parts;
       const alreadyInAppointments = appointments.some(
         (a) =>
-          (a.status === 'confirmed' || a.status === 'in_progress') &&
+          (a.status === 'pending_approval' || a.status === 'confirmed' || a.status === 'in_progress') &&
           a.barberId === barberId &&
           a.date === date &&
           a.time === time
@@ -1086,14 +1111,48 @@ export default function App() {
     }
   };
 
-  const handleBookingConfirmed = (appt: Appointment) => {
+  const handleBookingConfirmed = async (
+    appt: Appointment
+  ): Promise<{ ok: boolean; error?: string }> => {
     if (!currentUser) {
       handleOpenAuthModal('client-register', 'booking');
-      return;
+      return { ok: false, error: 'Faça seu cadastro ou login para reservar o horário.' };
     }
-    const resolvedClientId = resolveActiveClientCloudId(currentUser) || getClientPrimaryCloudId(currentUser);
+    const resolvedClientId =
+      resolveActiveClientCloudId(currentUser) || getClientPrimaryCloudId(currentUser);
     const normalizedClient: ClientUser = { ...currentUser, id: resolvedClientId };
     const slotKey = makeBookedSlotKey(appt.barberId, appt.date, appt.time);
+
+    // Local collision guard
+    const localConflict = appointmentsRef.current.some(
+      (a) =>
+        (a.status === 'pending_approval' ||
+          a.status === 'confirmed' ||
+          a.status === 'in_progress') &&
+        a.barberId === appt.barberId &&
+        a.date === appt.date &&
+        a.time === appt.time
+    );
+    if (localConflict) {
+      return {
+        ok: false,
+        error: 'Esse horário acabou de ser reservado. Escolha outro horário livre.',
+      };
+    }
+
+    // Atomic Firestore transaction to prevent two clients from booking the exact same slot
+    const lockResult = await reserveBookingSlotInCloud(slotKey, blockedSlots);
+    if (lockResult.currentBookedSlotKeys) {
+      setCloudBookedSlotKeys(lockResult.currentBookedSlotKeys);
+    }
+    if (!lockResult.ok && lockResult.alreadyTaken) {
+      return {
+        ok: false,
+        error:
+          'Esse horário acabou de ser reservado por outro cliente! Escolha outro horário livre.',
+      };
+    }
+
     setAppointments((prev) => [appt, ...prev]);
     setCloudBookedSlotKeys((prev) => (prev.includes(slotKey) ? prev : [...prev, slotKey]));
     setConfirmedAppointment(appt);
@@ -1156,14 +1215,17 @@ export default function App() {
     createNotificationInCloud(newNotif, barbersRef.current, resolvedClientId).catch((err) =>
       console.warn('Erro ao enviar chamada na nuvem:', err)
     );
-    updateBookedSlotInCloud(slotKey, 'add').catch((err) =>
-      console.warn('Erro ao travar horário na nuvem:', err)
-    );
+    if (!lockResult.ok) {
+      updateBookedSlotInCloud(slotKey, 'add').catch((err) =>
+        console.warn('Erro ao travar horário na nuvem:', err)
+      );
+    }
     if (earnedPoints > 0) {
       incrementClientPointsInCloud(resolvedClientId, earnedPoints).catch((err) =>
         console.warn('Erro ao somar pontos na nuvem:', err)
       );
     }
+    return { ok: true };
   };
 
   const handleRequireAuthForBooking = (intent?: {
@@ -2114,55 +2176,7 @@ export default function App() {
                   className="w-full tab-fade-in"
                 >
                   {currentTab === 'booking' && (
-                    <div className="space-y-4">
-                      {/* Mobile Entrance Hero Card (only shown on Step 1 home view) */}
-                      {bookingStep === 1 && !confirmedAppointment && (
-                        <div className="relative rounded-2xl overflow-hidden border border-white/[0.08] bg-black group shadow-xl">
-                          <div className="h-36 w-full relative overflow-hidden bg-black">
-                            {atelierConfig.heroImageFit === 'contain' && (
-                              <img
-                                src={atelierConfig.heroImageUrl}
-                                alt=""
-                                aria-hidden="true"
-                                className="absolute inset-0 w-full h-full object-cover blur-md opacity-30 scale-125"
-                              />
-                            )}
-                            <img
-                              src={atelierConfig.heroImageUrl}
-                              alt="Entrada do Atelier"
-                              className={`relative z-10 w-full h-full ${
-                                atelierConfig.heroImageFit === 'contain' ? 'object-contain' : 'object-cover'
-                              } ${
-                                atelierConfig.heroImagePosition === 'top'
-                                  ? 'object-top'
-                                  : atelierConfig.heroImagePosition === 'bottom'
-                                  ? 'object-bottom'
-                                  : 'object-center'
-                              }`}
-                              onError={(e) => {
-                                (e.currentTarget as HTMLImageElement).src =
-                                  'https://images.unsplash.com/photo-1585747860715-2ba37e788b70?auto=format&fit=crop&w=1600&q=80';
-                              }}
-                            />
-                            <div className="absolute inset-0 z-20 bg-gradient-to-t from-[#0C0D0E] via-[#0C0D0E]/60 to-transparent pointer-events-none" />
-                            
-                            <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5 bg-[#0C0D0E]/80 backdrop-blur-md px-2 py-0.5 rounded-full border border-white/10 text-[9px] font-bold text-[#F59E0B]">
-                              <Crown className="w-2.5 h-2.5" />
-                              <span>{atelierConfig.name}</span>
-                            </div>
-
-                            <div className="absolute bottom-2.5 left-2.5 right-2.5">
-                              <h2 className="text-base font-black text-[#F3F4F6] leading-tight">
-                                {atelierConfig.heroTitle} <span className="text-[#F59E0B]">{atelierConfig.heroTitleAccent}</span>
-                              </h2>
-                              <span className="text-[10px] text-[#9CA3AF] line-clamp-1 mt-0.5">
-                                {atelierConfig.badgeText} · {atelierConfig.statusText}
-                              </span>
-                            </div>
-                          </div>
-                        </div>
-                      )}
-
+                    <div className="space-y-3">
                       <BookingWizard
                         preselectedBarberId={preselectedBarberId}
                         preselectedServiceId={preselectedServiceId}
@@ -2282,198 +2296,6 @@ export default function App() {
         ) : (
           /* Desktop / Full Responsive Layout */
           <div className="w-full max-w-full overflow-x-clip">
-            {/* Atelier Hero Atmosphere Strip (only shown on Step 1 home entrance) */}
-            <AnimatePresence>
-              {currentTab === 'booking' && bookingStep === 1 && !confirmedAppointment && (
-                <motion.div
-                  key="desktop-hero-strip"
-                  initial={{ opacity: 0, y: -6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -6 }}
-                  transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
-                  className="w-full max-w-full overflow-hidden"
-                >
-                    <div className="relative w-full max-w-full border-b border-white/[0.08] bg-[#121314] overflow-hidden py-8 sm:py-10 md:py-16 px-4 md:px-8 mb-6 sm:mb-8">
-                    {/* Dynamic Home Entrance Photo with Luxury Scrim */}
-                    {atelierConfig.heroImageUrl && (
-                      <div className="absolute inset-0 z-0 overflow-hidden bg-black">
-                        {atelierConfig.heroImageFit === 'contain' && (
-                          <img
-                            src={atelierConfig.heroImageUrl}
-                            alt=""
-                            aria-hidden="true"
-                            className="absolute inset-0 w-full h-full object-cover blur-md opacity-30 scale-125"
-                          />
-                        )}
-                        <img
-                          src={atelierConfig.heroImageUrl}
-                          alt="Fachada e Atmosfera da Barbearia do Imperador"
-                          className={`relative z-10 w-full h-full ${
-                            atelierConfig.heroImageFit === 'contain' ? 'object-contain' : 'object-cover'
-                          } ${
-                            atelierConfig.heroImagePosition === 'top'
-                              ? 'object-top'
-                              : atelierConfig.heroImagePosition === 'bottom'
-                              ? 'object-bottom'
-                              : 'object-center'
-                          } opacity-35 mix-blend-luminosity filter contrast-125 scale-105 transition-transform duration-1000`}
-                          onError={(e) => {
-                            (e.currentTarget as HTMLImageElement).src =
-                              'https://images.unsplash.com/photo-1585747860715-2ba37e788b70?auto=format&fit=crop&w=1600&q=80';
-                          }}
-                        />
-                        <div className="absolute inset-0 z-20 bg-gradient-to-r from-[#0C0D0E] via-[#0C0D0E]/90 to-[#0C0D0E]/65 pointer-events-none" />
-                        <div className="absolute inset-0 z-20 bg-radial-[ellipse_at_top_right] from-[#F59E0B]/20 to-transparent pointer-events-none" />
-                      </div>
-                    )}
-
-                    {/* Ambient gilded glow */}
-                    <div className="absolute -top-24 right-0 w-96 h-96 bg-[radial-gradient(ellipse_at_center,rgba(245,158,11,0.18),transparent_70%)] pointer-events-none z-0" />
-
-                    <div className="relative z-10 max-w-6xl mx-auto flex flex-col md:flex-row md:items-center justify-between gap-8">
-                      <div className="max-w-2xl space-y-4">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-[11px] font-extrabold tracking-[0.1em] uppercase text-[#F59E0B] flex items-center gap-1.5 bg-[#0C0D0E]/80 backdrop-blur-sm px-3 py-1 rounded-full border border-[#F59E0B]/30 shadow-[0_0_12px_rgba(245,158,11,0.15)]">
-                            <Crown className="w-3.5 h-3.5 animate-pulse" />
-                            {atelierConfig.badgeText || `${atelierConfig.name} · ${atelierConfig.city}`}
-                          </span>
-                          <span className="text-white/20">·</span>
-                          <span className="text-[11px] text-[#9CA3AF] font-mono">
-                            {!atelierConfig.establishedYear || atelierConfig.establishedYear === '@imperador.corte11'
-                              ? 'Desde 2012'
-                              : atelierConfig.establishedYear.replace(/2018/g, '2012')}
-                          </span>
-                          {currentUser && (
-                            <span className="text-[10px] font-bold text-[#86efac] bg-[#142318] border border-[#25D366]/30 px-2 py-0.5 rounded-full flex items-center gap-1">
-                              <ShieldCheck className="w-3 h-3 text-[#25D366]" />
-                              {clientStatusLabel}
-                            </span>
-                          )}
-                        </div>
-
-                        <h1 className="text-2xl sm:text-4xl md:text-5xl font-black tracking-tight text-[#F3F4F6] leading-[1.1]">
-                          {atelierConfig.heroTitle} <br />
-                          <span className="bg-gradient-to-r from-[#F59E0B] via-[#FDE68A] to-[#D97706] bg-clip-text text-transparent drop-shadow-[0_2px_14px_rgba(245,158,11,0.3)]">
-                            {atelierConfig.heroTitleAccent}
-                          </span>
-                        </h1>
-
-                        <p className="text-sm md:text-base text-[#9CA3AF] leading-relaxed max-w-xl">
-                          {atelierConfig.heroDescription}
-                        </p>
-
-                        {/* Quick Action Navigation Strip */}
-                        <div className="pt-1 flex flex-wrap items-center gap-2.5">
-                          <button
-                            onClick={handleStartBooking}
-                            className="px-4 py-2 bg-[#F59E0B] hover:bg-[#D97706] text-[#0C0D0E] font-bold text-xs uppercase tracking-wider rounded-lg shadow-[0_4px_16px_rgba(245,158,11,0.25)] transition-all flex items-center gap-1.5"
-                          >
-                            <Sparkles className="w-3.5 h-3.5" />
-                            <span>Agendar Agora</span>
-                          </button>
-
-                          <button
-                            onClick={() => setCurrentTab('gallery')}
-                            className="px-3.5 py-2 bg-[#151719]/90 hover:bg-[#1D2125] text-[#F3F4F6] font-semibold text-xs rounded-lg border border-white/10 transition-colors flex items-center gap-1.5"
-                          >
-                            <Camera className="w-3.5 h-3.5 text-[#F59E0B]" />
-                            <span>Galeria de Serviços</span>
-                          </button>
-
-                          <button
-                            onClick={() => setCurrentTab('vip')}
-                            className="px-3.5 py-2 bg-[#151719]/90 hover:bg-[#1D2125] text-[#FBBF24] font-semibold text-xs rounded-lg border border-[#F59E0B]/30 transition-colors flex items-center gap-1.5"
-                          >
-                            <Crown className="w-3.5 h-3.5 text-[#F59E0B]" />
-                            <span>Clube Afiliado</span>
-                          </button>
-                        </div>
-
-                        {/* Features Strip */}
-                        <div className="pt-2 flex flex-wrap items-center gap-4 text-xs text-[#d8c3ad]">
-                          <span className="flex items-center gap-1.5">
-                            <Clock className="w-4 h-4 text-[#F59E0B]" />
-                            {atelierConfig.amenity1 || 'Pontualidade britânica'}
-                          </span>
-                          {atelierConfig.amenity2 &&
-                            !/whisk|whysk|espresso|single malt/i.test(atelierConfig.amenity2) && (
-                              <>
-                                <span>·</span>
-                                <span className="flex items-center gap-1.5">
-                                  <MapPin className="w-4 h-4 text-[#F59E0B]" />
-                                  {atelierConfig.amenity2}
-                                </span>
-                              </>
-                            )}
-                          <span>·</span>
-                          <span className="flex items-center gap-1.5">
-                            <Award className="w-4 h-4 text-[#F59E0B]" />
-                            {atelierConfig.amenity3 || 'Clube Fidelidade VIP'}
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* Atelier Quick Access & Owner Controls Badge */}
-                      <div className="relative z-10 bg-[#151719]/95 backdrop-blur-md border border-white/[0.08] rounded-2xl p-4 sm:p-5 shadow-2xl flex flex-col gap-3 w-full lg:w-auto lg:min-w-[290px]">
-                        <div className="flex items-center justify-between border-b border-white/[0.06] pb-3">
-                          <span className="text-xs font-bold text-[#F3F4F6] uppercase tracking-wider">
-                            Status da Barbearia
-                          </span>
-                          <span className="text-[10px] font-bold uppercase text-[#F59E0B] bg-[#F59E0B]/10 px-2 py-0.5 rounded-full border border-[#F59E0B]/20">
-                            {atelierConfig.statusText || 'Atendimento Aberto'}
-                          </span>
-                        </div>
-
-                        <div className="text-xs space-y-2 text-[#9CA3AF]">
-                          <p className="flex justify-between">
-                            <span>Barbeiro 01:</span>
-                            <strong className="text-[#F3F4F6]">{barbers[0]?.name || 'NEM BARBEIRO'}</strong>
-                          </p>
-                          <p className="flex justify-between">
-                            <span>Localização:</span>
-                            <strong className="text-[#F3F4F6]">{atelierConfig.city}</strong>
-                          </p>
-                          <p className="flex justify-between">
-                            <span>Instagram:</span>
-                            <a
-                              href={`https://instagram.com/${(atelierConfig.instagram || '@imperador.corte11').replace(/^@/, '')}`}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="text-[#FBBF24] hover:underline font-mono font-bold"
-                            >
-                              {atelierConfig.instagram || '@imperador.corte11'}
-                            </a>
-                          </p>
-                          <p className="flex justify-between">
-                            <span>Terça a Domingo:</span>
-                            <strong className="text-[#86efac] font-mono">{atelierConfig.hoursWeek}</strong>
-                          </p>
-                        </div>
-
-                        <div className="pt-2 border-t border-white/[0.05] grid grid-cols-2 gap-2">
-                          <button
-                            onClick={() => setCurrentTab('courses')}
-                            className="py-2 px-2.5 text-xs font-semibold rounded-lg bg-[#1D2125] hover:bg-[#25282c] text-[#FBBF24] border border-[#F59E0B]/30 flex items-center justify-center gap-1 transition-colors"
-                          >
-                            <GraduationCap className="w-3.5 h-3.5" />
-                            <span>Ver Cursos</span>
-                          </button>
-
-                          <button
-                            onClick={() => setCurrentTab('services')}
-                            className="py-2 px-2.5 text-xs font-semibold rounded-lg bg-[#F59E0B] hover:bg-[#D97706] text-[#0C0D0E] font-bold flex items-center justify-center gap-1 transition-colors shadow-md"
-                          >
-                            <Scissors className="w-3.5 h-3.5" />
-                            <span>Ver Serviços</span>
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
-
             {/* Screen Routing for Client */}
             <div id="booking-section" className="max-w-6xl mx-auto px-3 sm:px-4 md:px-8 py-4 sm:py-6 scroll-mt-24">
               <AnimatePresence mode="wait">

@@ -230,7 +230,7 @@ service cloud.firestore {
         && data.time is string && data.time.size() <= 20
         && data.price is number && data.price >= 0 && data.price <= 50000
         && data.durationMinutes is number && data.durationMinutes >= 1 && data.durationMinutes <= 600
-        && data.status is string && data.status in ['confirmed', 'in_progress', 'completed', 'cancelled']
+        && data.status is string && data.status in ['pending_approval', 'confirmed', 'in_progress', 'completed', 'cancelled']
         && (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod in ['pix', 'presencial']))
         && (!('paymentType' in data) || (data.paymentType is string && data.paymentType in ['sinal', 'total', 'presencial']))
         && (!('pixAmount' in data) || (data.pixAmount is number && data.pixAmount >= 0 && data.pixAmount <= 50000))
@@ -474,7 +474,10 @@ service cloud.firestore {
             && (
               !('bookedSlotKeys' in existing())
                 ? incoming().bookedSlotKeys.size() <= 1
-                : incoming().bookedSlotKeys.size() <= existing().bookedSlotKeys.size() + 1
+                : (
+                  incoming().bookedSlotKeys.size() <= existing().bookedSlotKeys.size() + 1
+                  && incoming().bookedSlotKeys.size() + 1 >= existing().bookedSlotKeys.size()
+                )
             )
           )
         );
@@ -603,7 +606,7 @@ service cloud.firestore {
           && (
             isAdmin()
             || (
-              incoming().status == 'confirmed'
+              incoming().status == 'pending_approval'
               && hasExistingClientDoc(clientId)
             )
           );
@@ -625,7 +628,7 @@ service cloud.firestore {
                   && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentStatus', 'pixStatus', 'clientPaymentChoice', 'resultPhotos', 'serverUpdatedAt'])
                 )
                 || (
-                  existing().status == 'confirmed'
+                  existing().status in ['pending_approval', 'confirmed']
                   && incoming().status == 'cancelled'
                   && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'serverUpdatedAt'])
                 )
@@ -683,11 +686,11 @@ service cloud.firestore {
           || (
             isVerifiedUser()
             && incoming().ownerUid == request.auth.uid
-            && incoming().status == 'confirmed'
+            && incoming().status == 'pending_approval'
           )
           || (
             hasExistingClientDoc(incoming().ownerUid)
-            && incoming().status == 'confirmed'
+            && incoming().status == 'pending_approval'
           )
         );
       allow update: if isValidId(appointmentId)
@@ -713,7 +716,7 @@ service cloud.firestore {
                 )
                 && (
                   (
-                    existing().status == 'confirmed'
+                    existing().status in ['pending_approval', 'confirmed']
                     && incoming().status == 'cancelled'
                     && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'serverUpdatedAt'])
                   )
