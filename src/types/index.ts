@@ -57,7 +57,7 @@ export interface Appointment {
   paymentType?: 'sinal' | 'total' | 'presencial';
   pixAmount?: number;
   pixStatus?: 'pending' | 'paid';
-  paymentStatus?: 'pending' | 'paid';
+  paymentStatus?: 'pending' | 'partial' | 'paid';
   clientPaymentChoice?: 'paid_with_receipt' | 'not_paid';
   clientName: string;
   clientPhone: string;

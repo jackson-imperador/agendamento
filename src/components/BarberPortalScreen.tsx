@@ -21,16 +21,18 @@ import {
   Crown,
   Users,
   Camera,
+  RefreshCw,
   X
 } from 'lucide-react';
-import { Barber, Appointment, BarberNotification, BlockedSlot, BlockedClient, ClientUser, GalleryItem, VipSubscriber, VipClubConfig } from '../types';
+import { Barber, Appointment, BarberNotification, BlockedSlot, BlockedClient, ClientUser, GalleryItem, VipSubscriber, VipClubConfig, PixConfig } from '../types';
 import {
   formatCurrencyBRL,
   generateDatesList,
   playNotificationChime,
   formatBarberWhatsAppUrl,
   formatClientApprovalWhatsAppUrl,
-  getWhatsAppPaymentSummaryLines
+  getWhatsAppPaymentSummaryLines,
+  resolveAppointmentFeeAmount
 } from '../utils/formatters';
 import { DEFAULT_VIP_PLANS, INITIAL_VIP_SUBSCRIBERS } from '../data/barberData';
 import { validateAppointmentVipCoverage } from '../utils/vipValidation';
@@ -55,6 +57,7 @@ interface BarberPortalScreenProps {
   vipSubscribers?: VipSubscriber[];
   onUpdateVipSubscribers?: (subs: VipSubscriber[]) => void;
   vipConfig?: VipClubConfig;
+  pixConfig?: PixConfig;
   registeredClients?: ClientUser[];
   galleryItems?: GalleryItem[];
   onAddGalleryItem?: (item: GalleryItem) => void;
@@ -69,6 +72,16 @@ interface BarberPortalScreenProps {
   }) => void;
   onOpenShareModal?: () => void;
   isCloudConnected?: boolean;
+  onRefreshCloudData?: () => Promise<{
+    ok: boolean;
+    newCallsCount: number;
+    pendingApprovalCount: number;
+    syncedAt: string;
+    requiresGoogleAuth?: boolean;
+    error?: string;
+  }>;
+  isRefreshingCloud?: boolean;
+  lastCloudSyncAt?: string | null;
 }
 
 export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
@@ -87,12 +100,16 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
   vipSubscribers = INITIAL_VIP_SUBSCRIBERS,
   onUpdateVipSubscribers,
   vipConfig,
+  pixConfig,
   registeredClients = [],
   galleryItems = [],
   onAddGalleryItem,
   onSendClientPhoto,
   onOpenShareModal,
-  isCloudConnected = false
+  isCloudConnected = false,
+  onRefreshCloudData,
+  isRefreshingCloud = false,
+  lastCloudSyncAt = null
 }) => {
   const vipPlans = vipConfig?.plans && vipConfig.plans.length > 0 ? vipConfig.plans : DEFAULT_VIP_PLANS;
   const [activeTab, setActiveTab] = useState<'agenda' | 'chamadas' | 'financeiro' | 'horarios' | 'clientes'>('chamadas');
@@ -102,6 +119,26 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
   const notify = (msg: string) => {
     setToastMsg(msg);
     setTimeout(() => setToastMsg(null), 3000);
+  };
+
+  const handleManualCloudRefresh = async () => {
+    if (!onRefreshCloudData) return;
+    const res = await onRefreshCloudData();
+    if (!res.ok) {
+      notify(res.error || 'Não foi possível atualizar da nuvem agora.');
+      return;
+    }
+    if (res.requiresGoogleAuth) {
+      notify('Agenda atualizada! Para receber chamados particulares ao vivo, conecte "Ativar Tempo Real".');
+      return;
+    }
+    if (res.newCallsCount > 0) {
+      notify(`${res.newCallsCount} nova(s) chamada(s) recebida(s) da nuvem!`);
+    } else if (res.pendingApprovalCount > 0) {
+      notify(`Nuvem atualizada! ${res.pendingApprovalCount} reserva(s) aguardando liberação.`);
+    } else {
+      notify('Nuvem atualizada! Nenhuma nova chamada no momento.');
+    }
   };
 
   const todayLocalStr = useMemo(() => {
@@ -175,27 +212,56 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
     notify(`Status alterado para "${labelMap[newStatus] || newStatus}".`);
   };
 
-  const handleApproveAndRelease = (appointmentId: string, markPaid = false) => {
-    const updated = appointments.map((a) =>
-      a.id === appointmentId
-        ? {
-            ...a,
-            status: 'confirmed' as const,
-            ...(markPaid ? { pixStatus: 'paid' as const, paymentStatus: 'paid' as const } : {}),
-          }
-        : a
-    );
+  const handleApproveWithPaymentMode = (appointmentId: string, mode: 'none' | 'fee' | 'full') => {
+    const target = appointments.find((a) => a.id === appointmentId);
+    const feeAmt = target ? resolveAppointmentFeeAmount(target, pixConfig) : 0;
+    const updated = appointments.map((a) => {
+      if (a.id !== appointmentId) return a;
+      if (mode === 'fee') {
+        const effectiveFee = resolveAppointmentFeeAmount(a, pixConfig);
+        return {
+          ...a,
+          status: 'confirmed' as const,
+          paymentStatus: 'partial' as const,
+          pixStatus: 'paid' as const,
+          paymentMethod: 'pix' as const,
+          paymentType: 'sinal' as const,
+          pixAmount: effectiveFee,
+          clientPaymentChoice: 'paid_with_receipt' as const,
+        };
+      }
+      if (mode === 'full') {
+        return {
+          ...a,
+          status: 'confirmed' as const,
+          paymentStatus: 'paid' as const,
+          pixStatus: 'paid' as const,
+          paymentMethod: 'pix' as const,
+          paymentType: 'total' as const,
+          pixAmount: a.price,
+          clientPaymentChoice: 'paid_with_receipt' as const,
+        };
+      }
+      return {
+        ...a,
+        status: 'confirmed' as const,
+      };
+    });
     onUpdateAppointments(updated);
     if (notifications.some((n) => n.appointmentId === appointmentId && !n.read)) {
       onUpdateNotifications(
         notifications.map((n) => (n.appointmentId === appointmentId ? { ...n, read: true } : n))
       );
     }
-    notify(
-      markPaid
-        ? 'Pago e horário LIBERADO! Envie a confirmação no WhatsApp do cliente.'
-        : 'Horário confirmado e LIBERADO! Envie a confirmação no WhatsApp do cliente.'
-    );
+    if (mode === 'fee') {
+      notify(
+        `Taxa (${formatCurrencyBRL(feeAmt)}) confirmada e horário LIBERADO! Restante do serviço fica para pagar na barbearia.`
+      );
+    } else if (mode === 'full') {
+      notify('Pago todo o serviço e horário LIBERADO! Envie a confirmação no WhatsApp do cliente.');
+    } else {
+      notify('Horário confirmado e LIBERADO! Envie a confirmação no WhatsApp do cliente.');
+    }
   };
 
   const handleAttachServicePhoto = async (appointmentId: string, file: File) => {
@@ -226,20 +292,49 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
     notify('Foto removida do atendimento.');
   };
 
-  const handleTogglePaymentStatus = (appointmentId: string, currentStatus?: 'pending' | 'paid') => {
-    const nextStatus: 'pending' | 'paid' = currentStatus === 'paid' ? 'pending' : 'paid';
+  const handleSetPaymentMode = (appointmentId: string, mode: 'pending' | 'partial' | 'paid') => {
+    const target = appointments.find((a) => a.id === appointmentId);
+    const feeAmt = target ? resolveAppointmentFeeAmount(target, pixConfig) : 0;
     const updated = appointments.map((a) => {
-      if (a.id === appointmentId) {
+      if (a.id !== appointmentId) return a;
+      if (mode === 'partial') {
+        const effectiveFee = resolveAppointmentFeeAmount(a, pixConfig);
         return {
           ...a,
-          pixStatus: nextStatus,
-          paymentStatus: nextStatus
+          paymentStatus: 'partial' as const,
+          pixStatus: 'paid' as const,
+          paymentMethod: 'pix' as const,
+          paymentType: 'sinal' as const,
+          pixAmount: effectiveFee,
+          clientPaymentChoice: 'paid_with_receipt' as const,
         };
       }
-      return a;
+      if (mode === 'paid') {
+        return {
+          ...a,
+          paymentStatus: 'paid' as const,
+          pixStatus: 'paid' as const,
+          paymentMethod: 'pix' as const,
+          paymentType: 'total' as const,
+          pixAmount: a.price,
+          clientPaymentChoice: 'paid_with_receipt' as const,
+        };
+      }
+      return {
+        ...a,
+        paymentStatus: 'pending' as const,
+        pixStatus: 'pending' as const,
+        pixAmount: 0,
+      };
     });
     onUpdateAppointments(updated);
-    notify(`Pagamento marcado como: ${nextStatus === 'paid' ? 'PAGO (Confirmado)' : 'PENDENTE (Aguardando)'}`);
+    if (mode === 'partial') {
+      notify(`Marcado como TAXA PAGA (${formatCurrencyBRL(feeAmt)}) — falta pagar o restante do serviço.`);
+    } else if (mode === 'paid') {
+      notify('Pagamento marcado como: PAGO TODO O SERVIÇO (Quitado)');
+    } else {
+      notify('Pagamento marcado como: PENDENTE (Aguardando)');
+    }
   };
 
   // Commission calculations
@@ -255,11 +350,11 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
   const myProjectedCommission = confirmedRevenue * commissionRate;
 
   const paidRevenue = myAppointments
-    .filter((a) => a.paymentStatus === 'paid' || a.pixStatus === 'paid')
-    .reduce((sum, a) => sum + a.price, 0);
+    .filter((a) => a.status !== 'cancelled')
+    .reduce((sum, a) => sum + getWhatsAppPaymentSummaryLines(a).paidAmount, 0);
   const pendingRevenue = myAppointments
-    .filter((a) => a.paymentStatus !== 'paid' && a.pixStatus !== 'paid' && a.status !== 'cancelled')
-    .reduce((sum, a) => sum + a.price, 0);
+    .filter((a) => a.status !== 'cancelled')
+    .reduce((sum, a) => sum + getWhatsAppPaymentSummaryLines(a).remainingAmount, 0);
 
   // Personal Slot Blocking
   const todayStr = todayLocalStr;
@@ -343,6 +438,23 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
               >
                 <Sparkles className="w-3.5 h-3.5 text-[#D97706]" />
                 <span>Ativar Tempo Real</span>
+              </button>
+            )}
+
+            {onRefreshCloudData && (
+              <button
+                type="button"
+                onClick={handleManualCloudRefresh}
+                disabled={isRefreshingCloud}
+                className="h-9 px-3 rounded-lg bg-[#1D2125] hover:bg-[#252A30] disabled:opacity-60 border border-[#F59E0B]/45 text-[#FBBF24] text-xs font-black flex items-center gap-1.5 transition-all active:scale-95"
+                title={
+                  lastCloudSyncAt
+                    ? `Atualizar chamados e agendamentos da nuvem (última sync: ${lastCloudSyncAt})`
+                    : 'Atualizar chamados e agendamentos direto da nuvem'
+                }
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingCloud ? 'animate-spin' : ''}`} />
+                <span>{isRefreshingCloud ? 'Atualizando...' : 'Atualizar Nuvem'}</span>
               </button>
             )}
 
@@ -494,7 +606,19 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {onRefreshCloudData && (
+                  <button
+                    type="button"
+                    onClick={handleManualCloudRefresh}
+                    disabled={isRefreshingCloud}
+                    className="px-3.5 py-2 rounded-lg bg-[#1D2125] hover:bg-[#25282c] disabled:opacity-60 text-xs font-black text-[#FBBF24] border border-[#F59E0B]/40 flex items-center gap-1.5 transition-colors"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingCloud ? 'animate-spin' : ''}`} />
+                    <span>{isRefreshingCloud ? 'Buscando...' : 'Atualizar Chamados'}</span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={() => {
@@ -554,7 +678,15 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
                       ? formatClientApprovalWhatsAppUrl(matchingAppt.clientPhone, matchingAppt)
                       : `https://wa.me/${fullPhone}?text=${encodeURIComponent(replyMsg)}`;
 
-                  const isPaidNotif = matchingAppt ? (matchingAppt.paymentStatus === 'paid' || matchingAppt.pixStatus === 'paid') : false;
+                  const isPartialNotif = notifPaySummary.isPartialPaid;
+                  const isFullPaidNotif = notifPaySummary.isPaidDeclaration && !isPartialNotif;
+                  const isUnconfirmedNotif = Boolean(
+                    matchingAppt && matchingAppt.paymentStatus === 'pending' && matchingAppt.pixStatus !== 'paid'
+                  );
+                  const notifFeeAmt = matchingAppt ? resolveAppointmentFeeAmount(matchingAppt, pixConfig) : 0;
+                  const notifHasSplitFee = Boolean(
+                    matchingAppt && notifFeeAmt > 0 && notifFeeAmt < matchingAppt.price - 0.01
+                  );
                   const notifVipValidation = validateAppointmentVipCoverage(
                     matchingAppt || {
                       id: notif.appointmentId,
@@ -627,12 +759,12 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
                           {matchingAppt && (
                             <div className="flex flex-wrap items-center gap-2 pt-1.5 mt-1 border-t border-white/[0.05]">
                               <span className="text-[10px] font-bold uppercase text-[#9CA3AF]">Dar Baixa no Pagamento:</span>
-                              <div className="inline-flex items-center rounded-lg bg-[#0C0D0E] p-0.5 border border-white/10">
+                              <div className="inline-flex flex-wrap items-center rounded-lg bg-[#0C0D0E] p-0.5 border border-white/10 gap-0.5">
                                 <button
                                   type="button"
-                                  onClick={() => handleTogglePaymentStatus(matchingAppt.id, 'paid')}
+                                  onClick={() => handleSetPaymentMode(matchingAppt.id, 'pending')}
                                   className={`px-2 py-0.5 rounded text-[10px] font-bold transition-all flex items-center gap-1 ${
-                                    !isPaidNotif
+                                    isUnconfirmedNotif
                                       ? 'bg-[#F59E0B] text-[#0C0D0E] font-black'
                                       : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
                                   }`}
@@ -640,17 +772,31 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
                                   <Clock className="w-3 h-3" />
                                   <span>Pendente</span>
                                 </button>
+                                {notifHasSplitFee && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSetPaymentMode(matchingAppt.id, 'partial')}
+                                    className={`px-2 py-0.5 rounded text-[10px] font-bold transition-all flex items-center gap-1 ${
+                                      isPartialNotif
+                                        ? 'bg-[#FBBF24] text-[#0C0D0E] font-black'
+                                        : 'text-[#FDE68A] hover:bg-white/5'
+                                    }`}
+                                  >
+                                    <DollarSign className="w-3 h-3" />
+                                    <span>Taxa ({formatCurrencyBRL(notifFeeAmt)})</span>
+                                  </button>
+                                )}
                                 <button
                                   type="button"
-                                  onClick={() => handleTogglePaymentStatus(matchingAppt.id, 'pending')}
+                                  onClick={() => handleSetPaymentMode(matchingAppt.id, 'paid')}
                                   className={`px-2 py-0.5 rounded text-[10px] font-bold transition-all flex items-center gap-1 ${
-                                    isPaidNotif
+                                    isFullPaidNotif
                                       ? 'bg-[#25D366] text-[#0C0D0E] font-black'
-                                      : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
+                                      : 'text-[#86efac] hover:bg-white/5'
                                   }`}
                                 >
                                   <CheckCircle2 className="w-3 h-3" />
-                                  <span>Pago</span>
+                                  <span>Pago Tudo ({formatCurrencyBRL(matchingAppt.price)})</span>
                                 </button>
                               </div>
                             </div>
@@ -659,14 +805,38 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
 
                         <div className="flex flex-wrap items-center gap-2 shrink-0">
                           {isPendingMatching && matchingAppt && (
-                            <button
-                              type="button"
-                              onClick={() => handleApproveAndRelease(matchingAppt.id, !isPaidNotif)}
-                              className="h-9 px-3.5 rounded-lg bg-[#25D366] hover:bg-[#20ba59] text-[#052e16] font-black text-xs flex items-center gap-1.5 shadow-md transition-transform active:scale-[0.98]"
-                            >
-                              <CheckCircle2 className="w-4 h-4" />
-                              <span>{isPaidNotif ? 'Liberar Horário' : 'Pago ✓ + Liberar'}</span>
-                            </button>
+                            <>
+                              {notifHasSplitFee && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleApproveWithPaymentMode(matchingAppt.id, 'fee')}
+                                  className="h-9 px-3 rounded-lg bg-[#F59E0B] hover:bg-[#D97706] text-[#0C0D0E] font-black text-xs flex items-center gap-1.5 shadow-md transition-transform active:scale-[0.98]"
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  <span>Pago Taxa ({formatCurrencyBRL(notifFeeAmt)}) + Liberar</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => handleApproveWithPaymentMode(matchingAppt.id, 'full')}
+                                className="h-9 px-3 rounded-lg bg-[#25D366] hover:bg-[#20ba59] text-[#052e16] font-black text-xs flex items-center gap-1.5 shadow-md transition-transform active:scale-[0.98]"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>
+                                  {notifHasSplitFee
+                                    ? `Pago Tudo (${formatCurrencyBRL(matchingAppt.price)}) + Liberar`
+                                    : 'Pago ✓ + Liberar'}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleApproveWithPaymentMode(matchingAppt.id, 'none')}
+                                className="h-9 px-3 rounded-lg bg-[#1D2125] hover:bg-[#272c32] text-[#F3F4F6] border border-white/15 font-bold text-xs flex items-center gap-1.5"
+                              >
+                                <Unlock className="w-3.5 h-3.5 text-[#F59E0B]" />
+                                <span>Só Liberar</span>
+                              </button>
+                            </>
                           )}
 
                           {/* Direct WhatsApp Call to Client */}
@@ -712,24 +882,38 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
                 </p>
               </div>
 
-              <div className="flex items-center gap-1 bg-[#0C0D0E] p-1 rounded-lg border border-white/10 overflow-x-auto">
-                {(['all', 'pending_approval', 'today', 'upcoming'] as const).map((filter) => (
+              <div className="flex flex-wrap items-center gap-2">
+                {onRefreshCloudData && (
                   <button
-                    key={filter}
-                    onClick={() => setDateFilter(filter)}
-                    className={`px-3 py-1 rounded text-[11px] font-bold transition-all whitespace-nowrap ${
-                      dateFilter === filter ? 'bg-[#F59E0B] text-[#0C0D0E]' : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
-                    }`}
+                    type="button"
+                    onClick={handleManualCloudRefresh}
+                    disabled={isRefreshingCloud}
+                    className="h-8 px-3 rounded-lg bg-[#1D2125] hover:bg-[#252A30] disabled:opacity-60 border border-[#F59E0B]/40 text-[#FBBF24] text-xs font-black flex items-center gap-1.5 transition-all active:scale-95"
                   >
-                    {filter === 'all'
-                      ? 'Todos'
-                      : filter === 'pending_approval'
-                      ? `Aguardando (${myPendingApprovalCount})`
-                      : filter === 'today'
-                      ? 'Hoje'
-                      : 'Futuros'}
+                    <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingCloud ? 'animate-spin' : ''}`} />
+                    <span>{isRefreshingCloud ? 'Atualizando...' : 'Atualizar'}</span>
                   </button>
-                ))}
+                )}
+
+                <div className="flex items-center gap-1 bg-[#0C0D0E] p-1 rounded-lg border border-white/10 overflow-x-auto">
+                  {(['all', 'pending_approval', 'today', 'upcoming'] as const).map((filter) => (
+                    <button
+                      key={filter}
+                      onClick={() => setDateFilter(filter)}
+                      className={`px-3 py-1 rounded text-[11px] font-bold transition-all whitespace-nowrap ${
+                        dateFilter === filter ? 'bg-[#F59E0B] text-[#0C0D0E]' : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
+                      }`}
+                    >
+                      {filter === 'all'
+                        ? 'Todos'
+                        : filter === 'pending_approval'
+                        ? `Aguardando (${myPendingApprovalCount})`
+                        : filter === 'today'
+                        ? 'Hoje'
+                        : 'Futuros'}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
 
@@ -750,7 +934,12 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
                       ? formatClientApprovalWhatsAppUrl(appt.clientPhone, appt)
                       : `https://wa.me/${fullPhone}?text=${encodeURIComponent(zapMsg)}`;
 
-                  const isPaid = appt.paymentStatus === 'paid' || appt.pixStatus === 'paid';
+                  const paySummary = getWhatsAppPaymentSummaryLines(appt);
+                  const feeAmt = resolveAppointmentFeeAmount(appt, pixConfig);
+                  const hasSplitFeeOption = feeAmt > 0 && feeAmt < appt.price - 0.01;
+                  const isPartialPaid = paySummary.isPartialPaid;
+                  const isFullPaid = paySummary.isPaidDeclaration && !isPartialPaid;
+                  const isUnconfirmedPaid = appt.paymentStatus === 'pending' && appt.pixStatus !== 'paid';
                   const vipValidation = validateAppointmentVipCoverage(
                     appt,
                     vipSubscribers,
@@ -828,17 +1017,17 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
                           </p>
                         )}
 
-                        {/* Interactive Payment Status Selector (Pendente / Pago) */}
+                        {/* Interactive Payment Status Selector (Pendente | Taxa | Pago Tudo) */}
                         <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/[0.06] mt-2">
                           <span className="text-[10px] font-bold uppercase tracking-wider text-[#9CA3AF]">
                             Pagamento da Visita:
                           </span>
-                          <div className="inline-flex items-center rounded-lg bg-[#0C0D0E] p-0.5 border border-white/10 shadow-inner">
+                          <div className="inline-flex flex-wrap items-center rounded-lg bg-[#0C0D0E] p-0.5 border border-white/10 shadow-inner gap-0.5">
                             <button
                               type="button"
-                              onClick={() => handleTogglePaymentStatus(appt.id, 'paid')}
+                              onClick={() => handleSetPaymentMode(appt.id, 'pending')}
                               className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all flex items-center gap-1.5 ${
-                                !isPaid
+                                isUnconfirmedPaid
                                   ? 'bg-[#F59E0B] text-[#0C0D0E] shadow-sm font-black'
                                   : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
                               }`}
@@ -847,24 +1036,44 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
                               <Clock className="w-3 h-3" />
                               <span>Pendente</span>
                             </button>
+                            {hasSplitFeeOption && (
+                              <button
+                                type="button"
+                                onClick={() => handleSetPaymentMode(appt.id, 'partial')}
+                                className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all flex items-center gap-1.5 ${
+                                  isPartialPaid
+                                    ? 'bg-[#FBBF24] text-[#0C0D0E] shadow-sm font-black'
+                                    : 'text-[#FDE68A] hover:bg-white/5'
+                                }`}
+                                title={`Confirmar somente a taxa de ${formatCurrencyBRL(feeAmt)} e manter o serviço para pagar`}
+                              >
+                                <DollarSign className="w-3 h-3" />
+                                <span>Taxa ({formatCurrencyBRL(feeAmt)})</span>
+                              </button>
+                            )}
                             <button
                               type="button"
-                              onClick={() => handleTogglePaymentStatus(appt.id, 'pending')}
+                              onClick={() => handleSetPaymentMode(appt.id, 'paid')}
                               className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all flex items-center gap-1.5 ${
-                                isPaid
+                                isFullPaid
                                   ? 'bg-[#25D366] text-[#0C0D0E] shadow-sm font-black'
-                                  : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
+                                  : 'text-[#86efac] hover:bg-white/5'
                               }`}
-                              title="Marcar como Pago / Recebido"
+                              title="Marcar como Pago Todo o Serviço"
                             >
                               <CheckCircle2 className="w-3 h-3" />
-                              <span>Pago</span>
+                              <span>Pago Tudo ({formatCurrencyBRL(appt.price)})</span>
                             </button>
                           </div>
 
-                          {appt.paymentMethod === 'pix' && (
-                            <span className="text-[10px] font-mono text-[#86efac] bg-[#25D366]/10 border border-[#25D366]/30 px-2 py-0.5 rounded flex items-center gap-1 font-bold">
-                              <span>⚡ Pix {appt.paymentType === 'sinal' ? '(Sinal)' : '(Total)'}</span>
+                          {isPartialPaid && !paySummary.isVipFree && (
+                            <span className="text-[10px] font-bold text-[#FDE68A] bg-[#221A10] border border-[#F59E0B]/40 px-2 py-0.5 rounded tabular-nums">
+                              Taxa paga: {formatCurrencyBRL(paySummary.paidAmount)} · Falta pagar {formatCurrencyBRL(paySummary.remainingAmount)}
+                            </span>
+                          )}
+                          {isFullPaid && (
+                            <span className="text-[10px] font-bold text-[#86efac] bg-[#142318] border border-[#25D366]/35 px-2 py-0.5 rounded">
+                              Pago Todo o Serviço ✓
                             </span>
                           )}
                           {appt.paymentMethod === 'presencial' && (
@@ -872,12 +1081,12 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
                               Presencial (Balcão)
                             </span>
                           )}
-                          {!isPaid && appt.clientPaymentChoice === 'paid_with_receipt' && (
+                          {isUnconfirmedPaid && appt.clientPaymentChoice === 'paid_with_receipt' && (
                             <span className="text-[10px] font-bold text-[#86efac] bg-[#142318] border border-[#25D366]/40 px-2 py-0.5 rounded">
-                              ⚡ Pix Pago informado · Conferir comprovante no Zap
+                              ⚡ Pix Pago informado ({appt.paymentType === 'sinal' ? `Taxa ${formatCurrencyBRL(feeAmt)}` : 'Todo Serviço'}) · Conferir no Zap
                             </span>
                           )}
-                          {!isPaid && appt.clientPaymentChoice === 'not_paid' && (
+                          {isUnconfirmedPaid && appt.clientPaymentChoice === 'not_paid' && (
                             <span className="text-[10px] font-bold text-[#FDE68A] bg-[#221A10] border border-[#F59E0B]/35 px-2 py-0.5 rounded">
                               ⏳ Cliente informou: Ainda Não Pago
                             </span>
@@ -939,24 +1148,36 @@ export const BarberPortalScreen: React.FC<BarberPortalScreenProps> = ({
                       <div className="flex flex-wrap items-center gap-2 shrink-0 pt-2 sm:pt-0">
                         {isPendingApproval && (
                           <>
-                            <button
-                              type="button"
-                              onClick={() => handleApproveAndRelease(appt.id, false)}
-                              className="h-9 px-3 rounded-lg bg-[#25D366] hover:bg-[#20ba59] text-[#052e16] font-black text-xs flex items-center gap-1.5"
-                            >
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span>Confirmar e Liberar</span>
-                            </button>
-                            {!isPaid && (
+                            {hasSplitFeeOption && (
                               <button
                                 type="button"
-                                onClick={() => handleApproveAndRelease(appt.id, true)}
+                                onClick={() => handleApproveWithPaymentMode(appt.id, 'fee')}
                                 className="h-9 px-3 rounded-lg bg-[#F59E0B] hover:bg-[#D97706] text-[#0C0D0E] font-black text-xs flex items-center gap-1.5"
                               >
                                 <CheckCircle2 className="w-3.5 h-3.5" />
-                                <span>Pago ✓ + Liberar</span>
+                                <span>Pago Taxa ({formatCurrencyBRL(feeAmt)}) + Liberar</span>
                               </button>
                             )}
+                            <button
+                              type="button"
+                              onClick={() => handleApproveWithPaymentMode(appt.id, 'full')}
+                              className="h-9 px-3 rounded-lg bg-[#25D366] hover:bg-[#20ba59] text-[#052e16] font-black text-xs flex items-center gap-1.5"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>
+                                {hasSplitFeeOption
+                                  ? `Pago Tudo (${formatCurrencyBRL(appt.price)}) + Liberar`
+                                  : 'Pago ✓ + Liberar'}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleApproveWithPaymentMode(appt.id, 'none')}
+                              className="h-9 px-3 rounded-lg bg-[#1D2125] hover:bg-[#272c32] text-[#F3F4F6] border border-white/15 font-bold text-xs flex items-center gap-1.5"
+                            >
+                              <Unlock className="w-3.5 h-3.5 text-[#F59E0B]" />
+                              <span>Só Liberar (Local)</span>
+                            </button>
                           </>
                         )}
 

@@ -235,7 +235,7 @@ service cloud.firestore {
         && (!('paymentType' in data) || (data.paymentType is string && data.paymentType in ['sinal', 'total', 'presencial']))
         && (!('pixAmount' in data) || (data.pixAmount is number && data.pixAmount >= 0 && data.pixAmount <= 50000))
         && (!('pixStatus' in data) || (data.pixStatus is string && data.pixStatus in ['pending', 'paid']))
-        && (!('paymentStatus' in data) || (data.paymentStatus is string && data.paymentStatus in ['pending', 'paid']))
+        && (!('paymentStatus' in data) || (data.paymentStatus is string && data.paymentStatus in ['pending', 'partial', 'paid']))
         && (!('clientPaymentChoice' in data) || (data.clientPaymentChoice is string && data.clientPaymentChoice in ['paid_with_receipt', 'not_paid']))
         && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 120
         && data.clientPhone is string && data.clientPhone.size() <= 40
@@ -625,7 +625,7 @@ service cloud.firestore {
                 (
                   isVerifiedUser()
                   && request.auth.token.email.lower() in existing().staffEmails
-                  && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentStatus', 'pixStatus', 'clientPaymentChoice', 'resultPhotos', 'serverUpdatedAt'])
+                  && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentStatus', 'pixStatus', 'paymentMethod', 'paymentType', 'pixAmount', 'clientPaymentChoice', 'resultPhotos', 'serverUpdatedAt'])
                 )
                 || (
                   existing().status in ['pending_approval', 'confirmed']
@@ -707,7 +707,7 @@ service cloud.firestore {
               (
                 isVerifiedUser()
                 && request.auth.token.email.lower() in existing().staffEmails
-                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentStatus', 'pixStatus', 'clientPaymentChoice', 'resultPhotos', 'serverUpdatedAt'])
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentStatus', 'pixStatus', 'paymentMethod', 'paymentType', 'pixAmount', 'clientPaymentChoice', 'resultPhotos', 'serverUpdatedAt'])
               )
               || (
                 (

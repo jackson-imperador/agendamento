@@ -260,7 +260,7 @@
         },
         "paymentStatus": {
           "type": "string",
-          "enum": ["pending", "paid"]
+          "enum": ["pending", "partial", "paid"]
         },
         "clientPaymentChoice": {
           "type": "string",

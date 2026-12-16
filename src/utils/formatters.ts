@@ -1,4 +1,4 @@
-import { Appointment, BlockedSlot, SlotAvailability } from '../types';
+import { Appointment, BlockedSlot, PixConfig, SlotAvailability } from '../types';
 
 export function formatCurrencyBRL(amount: number): string {
   return new Intl.NumberFormat('pt-BR', {
@@ -301,11 +301,51 @@ export type WhatsAppAppointmentPayload = {
   paymentType?: 'sinal' | 'total' | 'presencial';
   pixAmount?: number;
   pixStatus?: 'pending' | 'paid';
-  paymentStatus?: 'pending' | 'paid';
+  paymentStatus?: 'pending' | 'partial' | 'paid';
   clientPaymentChoice?: 'paid_with_receipt' | 'not_paid';
   coveredByVipPlan?: boolean;
   status?: 'pending_approval' | 'confirmed' | 'in_progress' | 'completed' | 'cancelled';
 };
+
+export function resolveAppointmentFeeAmount(
+  appointment: {
+    price: number;
+    specialDateFee?: number;
+    paymentType?: 'sinal' | 'total' | 'presencial';
+    pixAmount?: number;
+    baseServicePrice?: number;
+  },
+  pixConfig?: Pick<PixConfig, 'specialFeeEnabled' | 'specialFeeAmount' | 'fixedDepositAmount' | 'depositPercentage'>
+): number {
+  if (!appointment || appointment.price <= 0) return 0;
+  if (appointment.specialDateFee && appointment.specialDateFee > 0) {
+    return Math.min(appointment.specialDateFee, appointment.price);
+  }
+  if (
+    appointment.paymentType === 'sinal' &&
+    appointment.pixAmount &&
+    appointment.pixAmount > 0 &&
+    appointment.pixAmount < appointment.price - 0.01
+  ) {
+    return appointment.pixAmount;
+  }
+  if (
+    pixConfig?.specialFeeEnabled &&
+    pixConfig.specialFeeAmount &&
+    pixConfig.specialFeeAmount > 0 &&
+    pixConfig.specialFeeAmount < appointment.price - 0.01
+  ) {
+    return pixConfig.specialFeeAmount;
+  }
+  if (
+    pixConfig?.fixedDepositAmount &&
+    pixConfig.fixedDepositAmount > 0 &&
+    pixConfig.fixedDepositAmount < appointment.price - 0.01
+  ) {
+    return pixConfig.fixedDepositAmount;
+  }
+  return Math.min(15, appointment.price);
+}
 
 export function getWhatsAppPaymentSummaryLines(appointment: WhatsAppAppointmentPayload): {
   headlineStatus: string;
@@ -320,7 +360,17 @@ export function getWhatsAppPaymentSummaryLines(appointment: WhatsAppAppointmentP
   isVipFree: boolean;
 } {
   const hasSpecialFee = Boolean(appointment.specialDateFee && appointment.specialDateFee > 0);
-  const isVerifiedPaid = appointment.paymentStatus === 'paid' || appointment.pixStatus === 'paid';
+  const isVerifiedPartialPaid =
+    appointment.paymentStatus === 'partial' ||
+    (appointment.paymentStatus !== 'paid' &&
+      appointment.pixStatus === 'paid' &&
+      appointment.paymentType === 'sinal' &&
+      typeof appointment.pixAmount === 'number' &&
+      appointment.pixAmount > 0 &&
+      appointment.pixAmount < appointment.price - 0.01);
+  const isVerifiedFullPaid =
+    appointment.paymentStatus === 'paid' ||
+    (!isVerifiedPartialPaid && appointment.pixStatus === 'paid');
   const isVipFree = Boolean(appointment.coveredByVipPlan && !hasSpecialFee);
 
   if (isVipFree) {
@@ -337,11 +387,46 @@ export function getWhatsAppPaymentSummaryLines(appointment: WhatsAppAppointmentP
     };
   }
 
-  if (isVerifiedPaid) {
+  if (isVerifiedPartialPaid) {
+    const rawFeePaid =
+      appointment.pixAmount && appointment.pixAmount > 0 && appointment.pixAmount < appointment.price
+        ? appointment.pixAmount
+        : appointment.specialDateFee && appointment.specialDateFee > 0
+        ? appointment.specialDateFee
+        : Math.min(15, appointment.price);
+    const paidAmount = Math.min(rawFeePaid, appointment.price);
+    const remainingAmount = Math.max(0, appointment.price - paidAmount);
+    const isPartialPaid = remainingAmount > 0.01;
+
     return {
-      headlineStatus: '✅ PAGAMENTO: JÁ PAGO (CONFIRMADO PELA BARBEARIA)',
-      statusLabel: '✅ JÁ PAGO (Conferido pela barbearia)',
-      paymentMethodLabel: appointment.paymentMethod === 'pix' ? 'Pix (Conferido)' : 'Pago / Quitado na Barbearia',
+      headlineStatus: isPartialPaid
+        ? hasSpecialFee
+          ? `✅ TAXA PAGA (${formatCurrencyBRL(paidAmount)} CONFIRMADA) — FALTA ${formatCurrencyBRL(remainingAmount)} DO SERVIÇO NA BARBEARIA`
+          : `✅ SINAL/TAXA PAGO (${formatCurrencyBRL(paidAmount)} CONFIRMADO) — FALTA ${formatCurrencyBRL(remainingAmount)} DO SERVIÇO NA BARBEARIA`
+        : `✅ PAGAMENTO: TAXA CONFIRMADA (${formatCurrencyBRL(paidAmount)} — QUITADO)`,
+      statusLabel: isPartialPaid
+        ? `✅ Taxa ${formatCurrencyBRL(paidAmount)} Paga · Falta ${formatCurrencyBRL(remainingAmount)}`
+        : `✅ Taxa Paga (${formatCurrencyBRL(paidAmount)} — Quitado)`,
+      paymentMethodLabel: isPartialPaid
+        ? 'Pix · Somente Taxa Paga (Serviço na Barbearia)'
+        : 'Pix · Taxa Paga (Serviço VIP)',
+      paidAmount,
+      remainingAmount,
+      isPaidDeclaration: true,
+      isPartialPaid,
+      isVerifiedPaid: true,
+      isVipFree: false,
+    };
+  }
+
+  if (isVerifiedFullPaid) {
+    return {
+      headlineStatus: '✅ PAGAMENTO: TODO O SERVIÇO PAGO (CONFIRMADO PELA BARBEARIA)',
+      statusLabel: '✅ Pago Tudo (Quitado)',
+      paymentMethodLabel:
+        appointment.paymentMethod === 'pix'
+          ? 'Pix · Serviço Todo Pago (Conferido)'
+          : 'Pago Todo o Serviço / Quitado na Barbearia',
       paidAmount: appointment.price,
       remainingAmount: 0,
       isPaidDeclaration: true,
@@ -419,11 +504,13 @@ export function formatBarberWhatsAppMessage(appointment: WhatsAppAppointmentPayl
   const paidAnswerText = p.isVipFree
     ? 'SIM — Incluso no Plano VIP Ativo'
     : p.isVerifiedPaid
-    ? `SIM — Pago e Conferido (${formatCurrencyBRL(p.paidAmount)})`
+    ? p.isPartialPaid
+      ? `SOMENTE A TAXA/SINAL PAGA (${formatCurrencyBRL(p.paidAmount)} conferido — Falta ${formatCurrencyBRL(p.remainingAmount)} do serviço)`
+      : `SIM — Todo o Serviço Pago e Conferido (${formatCurrencyBRL(p.paidAmount)})`
     : p.isPaidDeclaration
     ? p.isPartialPaid
-      ? `PARCIAL — Pagou ${formatCurrencyBRL(p.paidAmount)} via Pix (Falta ${formatCurrencyBRL(p.remainingAmount)})`
-      : `SIM — Já Pagou ${formatCurrencyBRL(p.paidAmount)} via Pix (Conferir Comprovante)`
+      ? `PARCIAL — Pagou Taxa/Sinal ${formatCurrencyBRL(p.paidAmount)} via Pix (Falta ${formatCurrencyBRL(p.remainingAmount)})`
+      : `SIM — Já Pagou Todo o Serviço ${formatCurrencyBRL(p.paidAmount)} via Pix (Conferir Comprovante)`
     : 'NÃO — Ainda Não Pagou';
 
   const serviceBreakdownLines = hasSpecialFee
@@ -485,10 +572,14 @@ export function formatClientApprovalWhatsAppMessage(
   const p = getWhatsAppPaymentSummaryLines(appointment);
   const paymentLine = p.isVipFree
     ? 'Incluso no Plano VIP Ativo'
-    : p.isVerifiedPaid || p.isPaidDeclaration
+    : p.isVerifiedPaid
     ? p.isPartialPaid
-      ? `Pago parcial (${formatCurrencyBRL(p.paidAmount)}) · Restante ${formatCurrencyBRL(p.remainingAmount)} na barbearia`
-      : `Pago (${formatCurrencyBRL(p.paidAmount)})`
+      ? `Taxa paga (${formatCurrencyBRL(p.paidAmount)}) · Falta pagar *${formatCurrencyBRL(p.remainingAmount)}* do serviço na barbearia`
+      : `Pago todo o serviço (${formatCurrencyBRL(p.paidAmount)} — Quitado)`
+    : p.isPaidDeclaration
+    ? p.isPartialPaid
+      ? `Taxa/Sinal informado (${formatCurrencyBRL(p.paidAmount)}) · Falta pagar ${formatCurrencyBRL(p.remainingAmount)} na barbearia`
+      : `Pago total informado (${formatCurrencyBRL(p.paidAmount)})`
     : `A pagar na barbearia (${formatCurrencyBRL(appointment.price)})`;
 
   return (

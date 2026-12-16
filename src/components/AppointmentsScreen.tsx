@@ -39,6 +39,16 @@ interface AppointmentsScreenProps {
   onBookSlot?: (barberId: string, date: string, time: string) => void;
   shopWhatsApp?: string;
   whatsappDestination?: 'owner' | 'barber' | 'both';
+  onRefreshCloudData?: () => Promise<{
+    ok: boolean;
+    newCallsCount: number;
+    pendingApprovalCount: number;
+    syncedAt: string;
+    requiresGoogleAuth?: boolean;
+    error?: string;
+  }>;
+  isRefreshingCloud?: boolean;
+  lastCloudSyncAt?: string | null;
 }
 
 export const AppointmentsScreen: React.FC<AppointmentsScreenProps> = ({
@@ -52,9 +62,24 @@ export const AppointmentsScreen: React.FC<AppointmentsScreenProps> = ({
   baseTimeSlots = DEFAULT_BASE_TIME_SLOTS,
   onBookSlot,
   shopWhatsApp = '(21) 97425-6339',
-  whatsappDestination = 'barber'
+  whatsappDestination = 'barber',
+  onRefreshCloudData,
+  isRefreshingCloud = false,
+  lastCloudSyncAt = null
 }) => {
   const [activeTab, setActiveTab] = useState<'live' | 'upcoming' | 'history'>('live');
+  const [refreshNotice, setRefreshNotice] = useState<string | null>(null);
+
+  const handleRefreshNow = async () => {
+    if (!onRefreshCloudData) return;
+    const res = await onRefreshCloudData();
+    if (res.ok) {
+      setRefreshNotice(`Atualizado da nuvem às ${res.syncedAt}`);
+    } else {
+      setRefreshNotice(res.error || 'Não foi possível atualizar agora.');
+    }
+    setTimeout(() => setRefreshNotice(null), 3200);
+  };
 
   const datesList = useMemo(() => generateDatesList(), []);
   const [selectedDate, setSelectedDate] = useState<string>(datesList[0]?.dateStr || '');
@@ -175,13 +200,34 @@ export const AppointmentsScreen: React.FC<AppointmentsScreenProps> = ({
           </h1>
         </div>
 
-        <button
-          onClick={onNewBookingClick}
-          className="h-10 px-4 rounded-md bg-[#F59E0B] hover:bg-[#D97706] text-[#0C0D0E] font-bold text-xs uppercase tracking-wider transition-all shadow-[0_2px_12px_rgba(245,158,11,0.2)] self-start sm:self-auto"
-        >
-          + Novo Agendamento
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          {onRefreshCloudData && (
+            <button
+              type="button"
+              onClick={handleRefreshNow}
+              disabled={isRefreshingCloud}
+              className="h-10 px-3.5 rounded-md bg-[#151719] hover:bg-[#1D2125] disabled:opacity-60 border border-[#F59E0B]/40 text-[#FBBF24] font-bold text-xs flex items-center gap-1.5 transition-all active:scale-95"
+              title={lastCloudSyncAt ? `Última atualização: ${lastCloudSyncAt}` : 'Atualizar horários e status da nuvem'}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingCloud ? 'animate-spin' : ''}`} />
+              <span>{isRefreshingCloud ? 'Atualizando...' : 'Atualizar Nuvem'}</span>
+            </button>
+          )}
+          <button
+            onClick={onNewBookingClick}
+            className="h-10 px-4 rounded-md bg-[#F59E0B] hover:bg-[#D97706] text-[#0C0D0E] font-bold text-xs uppercase tracking-wider transition-all shadow-[0_2px_12px_rgba(245,158,11,0.2)]"
+          >
+            + Novo Agendamento
+          </button>
+        </div>
       </div>
+
+      {refreshNotice && (
+        <div className="px-3.5 py-2 rounded-lg bg-[#142318] border border-[#25D366]/40 text-[#86efac] text-xs font-bold flex items-center gap-2">
+          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+          <span>{refreshNotice}</span>
+        </div>
+      )}
 
       {/* Tabs Filter */}
       <div className="flex items-center gap-2 border-b border-white/[0.08] pb-1 overflow-x-auto scrollbar-none">
@@ -499,6 +545,24 @@ export const AppointmentsScreen: React.FC<AppointmentsScreenProps> = ({
       {/* Tab: Upcoming */}
       {activeTab === 'upcoming' && (
         <div className="space-y-4">
+          {onRefreshCloudData && (
+            <div className="flex items-center justify-between gap-2 bg-[#151719] px-3.5 py-2.5 rounded-xl border border-white/[0.06] text-xs">
+              <span className="text-[#9CA3AF]">
+                {lastCloudSyncAt
+                  ? `Sincronizado na nuvem às ${lastCloudSyncAt}`
+                  : 'Clique para conferir se seu horário já foi liberado'}
+              </span>
+              <button
+                type="button"
+                onClick={handleRefreshNow}
+                disabled={isRefreshingCloud}
+                className="px-3 py-1.5 rounded-lg bg-[#1D2125] hover:bg-[#252A30] disabled:opacity-60 border border-[#F59E0B]/35 text-[#FBBF24] font-bold flex items-center gap-1.5"
+              >
+                <RefreshCw className={`w-3 h-3 ${isRefreshingCloud ? 'animate-spin' : ''}`} />
+                <span>{isRefreshingCloud ? 'Atualizando...' : 'Atualizar Status'}</span>
+              </button>
+            </div>
+          )}
           {upcomingAppointments.length === 0 ? (
             <div className="bg-[#151719] border border-white/[0.07] rounded-xl p-8 text-center space-y-4">
               <Calendar className="w-12 h-12 text-[#9CA3AF]/40 mx-auto" />

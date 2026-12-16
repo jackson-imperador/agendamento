@@ -36,6 +36,11 @@ import {
   subscribeToClientMyAppointments,
   reserveBookingSlotInCloud,
   getClientPrimaryCloudId,
+  ensureClientProfileExistsInCloud,
+  refreshPublicStorefrontFromServer,
+  refreshAuthenticatedUserDataFromServer,
+  PublicCatalogPayload,
+  PublicSchedulePayload,
 } from './services/firestoreSync';
 import { Header } from './components/Header';
 import { BookingWizard } from './components/BookingWizard';
@@ -192,6 +197,11 @@ export default function App() {
   const [cloudClientPhotos, setCloudClientPhotos] = useState<GalleryItem[]>([]);
   const [cloudSyncStatus, setCloudSyncStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
+  const [cloudSyncNonce, setCloudSyncNonce] = useState<number>(0);
+  const [isRefreshingCloud, setIsRefreshingCloud] = useState<boolean>(false);
+  const [lastCloudSyncAt, setLastCloudSyncAt] = useState<string | null>(null);
+  const isRefreshingCloudRef = useRef<boolean>(false);
+  const lastAutoVisibilitySyncRef = useRef<number>(0);
   const hasLoadedCloudNotifsRef = useRef<boolean>(false);
   const knownNotifIdsRef = useRef<Set<string>>(new Set());
 
@@ -693,51 +703,55 @@ export default function App() {
     return unsub;
   }, []);
 
+  const applyPublicCatalogPayload = (payload: PublicCatalogPayload) => {
+    if (payload.atelierConfig) setAtelierConfig(payload.atelierConfig);
+    if (payload.services && payload.services.length > 0) setServices(payload.services);
+    if (payload.barbersPublic && payload.barbersPublic.length > 0) {
+      setBarbers((prev) =>
+        payload.barbersPublic!.map((pub) => {
+          const existing = prev.find((b) => b.id === pub.id);
+          return {
+            ...(existing || {}),
+            ...pub,
+            pin: existing?.pin,
+            email: existing?.email,
+          } as Barber;
+        })
+      );
+    }
+    if (payload.courses) setCourses(payload.courses);
+    if (payload.galleryItems) setGalleryItems(payload.galleryItems);
+    if (payload.vipConfig) {
+      setVipConfig((prev) => ({
+        ...prev,
+        ...payload.vipConfig,
+        plans:
+          payload.vipConfig?.plans && payload.vipConfig.plans.length > 0
+            ? payload.vipConfig.plans
+            : prev.plans,
+      }));
+    }
+    if (payload.pixConfig) setPixConfig(normalizePixConfig(payload.pixConfig));
+    if (payload.rewards) setRewards(payload.rewards);
+    if (payload.specialties && payload.specialties.length > 0) setSpecialties(payload.specialties);
+  };
+
+  const applyPublicSchedulePayload = (payload: PublicSchedulePayload) => {
+    if (payload.baseTimeSlots && payload.baseTimeSlots.length > 0) {
+      setBaseTimeSlots(payload.baseTimeSlots);
+    }
+    if (payload.blockedSlots) setBlockedSlots(payload.blockedSlots);
+    if (payload.bookedSlotKeys) setCloudBookedSlotKeys(payload.bookedSlotKeys);
+  };
+
   // Real-time public storefront sync (catalog, Pix, services, barbers, schedule & occupied slots across all phones)
   useEffect(() => {
     const unsub = subscribePublicStorefront({
-      onCatalog: (payload) => {
-        if (payload.atelierConfig) setAtelierConfig(payload.atelierConfig);
-        if (payload.services && payload.services.length > 0) setServices(payload.services);
-        if (payload.barbersPublic && payload.barbersPublic.length > 0) {
-          setBarbers((prev) =>
-            payload.barbersPublic!.map((pub) => {
-              const existing = prev.find((b) => b.id === pub.id);
-              return {
-                ...(existing || {}),
-                ...pub,
-                pin: existing?.pin,
-                email: existing?.email,
-              } as Barber;
-            })
-          );
-        }
-        if (payload.courses) setCourses(payload.courses);
-        if (payload.galleryItems) setGalleryItems(payload.galleryItems);
-        if (payload.vipConfig) {
-          setVipConfig((prev) => ({
-            ...prev,
-            ...payload.vipConfig,
-            plans:
-              payload.vipConfig?.plans && payload.vipConfig.plans.length > 0
-                ? payload.vipConfig.plans
-                : prev.plans,
-          }));
-        }
-        if (payload.pixConfig) setPixConfig(normalizePixConfig(payload.pixConfig));
-        if (payload.rewards) setRewards(payload.rewards);
-        if (payload.specialties && payload.specialties.length > 0) setSpecialties(payload.specialties);
-      },
-      onSchedule: (payload) => {
-        if (payload.baseTimeSlots && payload.baseTimeSlots.length > 0) {
-          setBaseTimeSlots(payload.baseTimeSlots);
-        }
-        if (payload.blockedSlots) setBlockedSlots(payload.blockedSlots);
-        if (payload.bookedSlotKeys) setCloudBookedSlotKeys(payload.bookedSlotKeys);
-      },
+      onCatalog: applyPublicCatalogPayload,
+      onSchedule: applyPublicSchedulePayload,
     });
     return unsub;
-  }, []);
+  }, [cloudSyncNonce]);
 
   // Seed split public storefront documents if bootstrapped admin connects for the first time
   useEffect(() => {
@@ -896,7 +910,7 @@ export default function App() {
     });
 
     return unsub;
-  }, [firebaseUser, firebaseEmailNormalized, isCloudStaffOrAdmin]);
+  }, [firebaseUser, firebaseEmailNormalized, isCloudStaffOrAdmin, cloudSyncNonce]);
 
   // Real-time listener on logged-in client's appointments so Admin approvals/cancellations appear immediately
   useEffect(() => {
@@ -919,7 +933,199 @@ export default function App() {
       });
     });
     return unsub;
-  }, [currentUser?.id, currentUser?.phone, currentUser?.email]);
+  }, [currentUser?.id, currentUser?.phone, currentUser?.email, cloudSyncNonce]);
+
+  const handleRefreshCloudData = async (options?: {
+    silent?: boolean;
+  }): Promise<{
+    ok: boolean;
+    newCallsCount: number;
+    pendingApprovalCount: number;
+    syncedAt: string;
+    requiresGoogleAuth?: boolean;
+    error?: string;
+  }> => {
+    if (isRefreshingCloudRef.current) {
+      return {
+        ok: true,
+        newCallsCount: 0,
+        pendingApprovalCount: appointmentsRef.current.filter((a) => a.status === 'pending_approval').length,
+        syncedAt: lastCloudSyncAt || new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+      };
+    }
+
+    isRefreshingCloudRef.current = true;
+    if (!options?.silent) setIsRefreshingCloud(true);
+
+    try {
+      const publicData = await refreshPublicStorefrontFromServer();
+      applyPublicCatalogPayload(publicData.catalog);
+      applyPublicSchedulePayload(publicData.schedule);
+
+      let newCallsCount = 0;
+      let latestPendingCount = appointmentsRef.current.filter(
+        (a) => a.status === 'pending_approval'
+      ).length;
+
+      const activeFb = auth.currentUser;
+      const activeEmail = (activeFb?.email || '').trim().toLowerCase();
+      let requiresGoogleAuth = false;
+
+      if (activeFb && activeFb.emailVerified && activeEmail) {
+        const staffAccess = Boolean(
+          isBootstrappedAdminEmail(activeEmail) ||
+            barbersRef.current.some(
+              (b) => (b.email || '').trim().toLowerCase() === activeEmail
+            ) ||
+            userRole === 'barber'
+        );
+        const serverData = await refreshAuthenticatedUserDataFromServer({
+          uid: activeFb.uid,
+          email: activeEmail,
+          isStaffOrAdmin: staffAccess,
+        });
+
+        if (serverData.ownClientProfile) {
+          const cloudClient = serverData.ownClientProfile;
+          setCurrentUser((prev) => ({
+            ...(prev || cloudClient),
+            ...cloudClient,
+          }));
+        }
+        if (serverData.clients) {
+          const cloudClients = serverData.clients;
+          setRegisteredClients((prev) => {
+            const remainingLocal = prev.filter(
+              (p) =>
+                !cloudClients.some(
+                  (c) =>
+                    c.id === p.id ||
+                    phonesMatch(c.phone, p.phone) ||
+                    (p.email &&
+                      c.email &&
+                      c.email.trim().toLowerCase() === p.email.trim().toLowerCase())
+                )
+            );
+            return [...cloudClients, ...remainingLocal];
+          });
+        }
+        if (serverData.appointments) {
+          const cloudAppts = serverData.appointments;
+          latestPendingCount = cloudAppts.filter((a) => a.status === 'pending_approval').length;
+          setAppointments((prev) => {
+            const cloudMap = new Map(cloudAppts.map((a) => [a.id, a]));
+            const localOnly = prev.filter((p) => !cloudMap.has(p.id) && p.id.startsWith('local-'));
+            return [...cloudAppts, ...localOnly];
+          });
+        }
+        if (serverData.vipSubscribers) {
+          setVipSubscribers(serverData.vipSubscribers);
+        }
+        if (serverData.blockedClients) {
+          setBlockedClients(serverData.blockedClients);
+        }
+        if (serverData.clientPhotos) {
+          setCloudClientPhotos(serverData.clientPhotos);
+        }
+        if (serverData.notifications) {
+          const cloudNotifs = serverData.notifications;
+          const newlyArrivedUnread = cloudNotifs.filter(
+            (n) => !n.read && !knownNotifIdsRef.current.has(n.id)
+          );
+          newCallsCount = newlyArrivedUnread.length;
+          if (newlyArrivedUnread.length > 0 && hasLoadedCloudNotifsRef.current) {
+            const newest = newlyArrivedUnread[0];
+            playNotificationChime();
+            setLiveCallToast(newest);
+            setTimeout(() => {
+              setLiveCallToast((curr) => (curr?.id === newest.id ? null : curr));
+            }, 10000);
+          }
+          knownNotifIdsRef.current = new Set(cloudNotifs.map((n) => n.id));
+          hasLoadedCloudNotifsRef.current = true;
+          setNotifications(cloudNotifs);
+        }
+      } else {
+        requiresGoogleAuth = userRole === 'barber' || userRole === 'admin';
+      }
+
+      const currClient = currentUserRef.current;
+      if (currClient) {
+        const resolvedClientId =
+          activeFb?.emailVerified && currClient.id === activeFb.uid
+            ? activeFb.uid
+            : getClientPrimaryCloudId(currClient);
+        if (resolvedClientId.startsWith('cli_p_') || resolvedClientId.startsWith('cli_e_')) {
+          const clientAppts = await fetchClientAppointmentsInCloud(resolvedClientId, true);
+          if (clientAppts.length > 0) {
+            setAppointments((prev) => {
+              const map = new Map<string, Appointment>();
+              for (const a of prev) map.set(a.id, a);
+              for (const a of clientAppts) map.set(a.id, a);
+              return Array.from(map.values()).sort((a, b) =>
+                (b.createdAt || '').localeCompare(a.createdAt || '')
+              );
+            });
+          }
+        }
+      }
+
+      if (!options?.silent) {
+        setCloudSyncNonce((n) => n + 1);
+      }
+
+      const syncedAt = new Date().toLocaleTimeString('pt-BR', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      });
+      setLastCloudSyncAt(syncedAt);
+      return {
+        ok: true,
+        newCallsCount,
+        pendingApprovalCount: latestPendingCount,
+        syncedAt,
+        requiresGoogleAuth,
+      };
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      console.warn('Erro ao atualizar dados da nuvem:', error);
+      return {
+        ok: false,
+        newCallsCount: 0,
+        pendingApprovalCount: appointmentsRef.current.filter((a) => a.status === 'pending_approval').length,
+        syncedAt: lastCloudSyncAt || '',
+        error: msg,
+      };
+    } finally {
+      isRefreshingCloudRef.current = false;
+      setIsRefreshingCloud(false);
+    }
+  };
+
+  const handleRefreshCloudDataRef = useRef(handleRefreshCloudData);
+  handleRefreshCloudDataRef.current = handleRefreshCloudData;
+
+  useEffect(() => {
+    const triggerAutoRefresh = () => {
+      const now = Date.now();
+      if (now - lastAutoVisibilitySyncRef.current < 8000) return;
+      lastAutoVisibilitySyncRef.current = now;
+      handleRefreshCloudDataRef.current({ silent: true }).catch(() => {});
+    };
+    const onVisChange = () => {
+      if (document.visibilityState === 'visible') {
+        triggerAutoRefresh();
+      }
+    };
+    const onOnline = () => triggerAutoRefresh();
+    document.addEventListener('visibilitychange', onVisChange);
+    window.addEventListener('online', onOnline);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisChange);
+      window.removeEventListener('online', onOnline);
+    };
+  }, []);
 
   // Effective blocked slots merging manual blocks + anonymized cloud booked slots across all phones
   const effectiveBlockedSlots = useMemo<BlockedSlot[]>(() => {
@@ -1209,21 +1415,16 @@ export default function App() {
       )
     );
 
-    createAppointmentInCloud(appt, barbersRef.current, normalizedClient).catch((err) =>
-      console.warn('Erro ao salvar agendamento na nuvem:', err)
-    );
-    createNotificationInCloud(newNotif, barbersRef.current, resolvedClientId).catch((err) =>
-      console.warn('Erro ao enviar chamada na nuvem:', err)
-    );
-    if (!lockResult.ok) {
-      updateBookedSlotInCloud(slotKey, 'add').catch((err) =>
-        console.warn('Erro ao travar horário na nuvem:', err)
-      );
-    }
-    if (earnedPoints > 0) {
-      incrementClientPointsInCloud(resolvedClientId, earnedPoints).catch((err) =>
-        console.warn('Erro ao somar pontos na nuvem:', err)
-      );
+    try {
+      await ensureClientProfileExistsInCloud(normalizedClient, barbersRef.current);
+      await Promise.allSettled([
+        createAppointmentInCloud(appt, barbersRef.current, normalizedClient),
+        createNotificationInCloud(newNotif, barbersRef.current, resolvedClientId),
+        !lockResult.ok ? updateBookedSlotInCloud(slotKey, 'add') : Promise.resolve(),
+        earnedPoints > 0 ? incrementClientPointsInCloud(resolvedClientId, earnedPoints) : Promise.resolve(),
+      ]);
+    } catch (err) {
+      console.warn('Erro ao finalizar sincronização do agendamento na nuvem:', err);
     }
     return { ok: true };
   };
@@ -1455,6 +1656,9 @@ export default function App() {
       if (next.status !== prev.status) diff.status = next.status;
       if (next.paymentStatus !== prev.paymentStatus) diff.paymentStatus = next.paymentStatus;
       if (next.pixStatus !== prev.pixStatus) diff.pixStatus = next.pixStatus;
+      if (next.paymentMethod !== prev.paymentMethod) diff.paymentMethod = next.paymentMethod;
+      if (next.paymentType !== prev.paymentType) diff.paymentType = next.paymentType;
+      if (next.pixAmount !== prev.pixAmount) diff.pixAmount = next.pixAmount;
       if (next.clientPaymentChoice !== prev.clientPaymentChoice) {
         diff.clientPaymentChoice = next.clientPaymentChoice;
       }
@@ -2022,6 +2226,9 @@ export default function App() {
           cloudSyncStatus={cloudSyncStatus}
           cloudSyncError={cloudSyncError}
           onForceSyncAllToCloud={handleForceSyncAllToCloud}
+          onRefreshCloudData={handleRefreshCloudData}
+          isRefreshingCloud={isRefreshingCloud}
+          lastCloudSyncAt={lastCloudSyncAt}
         />
         {renderLiveCallToast()}
         {isShareModalOpen && (
@@ -2061,12 +2268,16 @@ export default function App() {
           vipSubscribers={vipSubscribers}
           onUpdateVipSubscribers={handleSyncVipSubscribersChange}
           vipConfig={vipConfig}
+          pixConfig={pixConfig}
           registeredClients={registeredClients}
           galleryItems={mergedGalleryItems}
           onAddGalleryItem={handleAddGalleryItem}
           onSendClientPhoto={handleSendClientPhoto}
           onOpenShareModal={() => setIsShareModalOpen(true)}
           isCloudConnected={Boolean(firebaseUser?.emailVerified)}
+          onRefreshCloudData={handleRefreshCloudData}
+          isRefreshingCloud={isRefreshingCloud}
+          lastCloudSyncAt={lastCloudSyncAt}
         />
         {renderLiveCallToast()}
         {isShareModalOpen && (
@@ -2204,6 +2415,7 @@ export default function App() {
                         vipSubscribers={vipSubscribers}
                         vipConfig={vipConfig}
                         shopWhatsApp={atelierConfig.mainWhatsApp || atelierConfig.phone}
+                        whatsappDestination={atelierConfig.whatsappDestination}
                       />
                     </div>
                   )}
@@ -2269,6 +2481,11 @@ export default function App() {
                         blockedSlots={effectiveBlockedSlots}
                         baseTimeSlots={baseTimeSlots}
                         onBookSlot={handleBookSlotFromSchedule}
+                        shopWhatsApp={atelierConfig.mainWhatsApp || atelierConfig.phone}
+                        whatsappDestination={atelierConfig.whatsappDestination}
+                        onRefreshCloudData={handleRefreshCloudData}
+                        isRefreshingCloud={isRefreshingCloud}
+                        lastCloudSyncAt={lastCloudSyncAt}
                       />
                     )}
 
@@ -2335,6 +2552,7 @@ export default function App() {
                       vipSubscribers={vipSubscribers}
                       vipConfig={vipConfig}
                       shopWhatsApp={atelierConfig.mainWhatsApp || atelierConfig.phone}
+                      whatsappDestination={atelierConfig.whatsappDestination}
                     />
                   )}
 
@@ -2404,6 +2622,9 @@ export default function App() {
                         onBookSlot={handleBookSlotFromSchedule}
                         shopWhatsApp={atelierConfig.mainWhatsApp || atelierConfig.phone}
                         whatsappDestination={atelierConfig.whatsappDestination}
+                        onRefreshCloudData={handleRefreshCloudData}
+                        isRefreshingCloud={isRefreshingCloud}
+                        lastCloudSyncAt={lastCloudSyncAt}
                       />
                     )}
 

@@ -1,13 +1,12 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { Scissors, Sparkles, Check, ChevronRight, Clock, Star, Calendar, ShieldCheck, UserCheck, Lock, AlertCircle, Ban, AlertTriangle, ShieldAlert, Users, UserPlus, Phone, ArrowRight, Eye, EyeOff, Copy } from 'lucide-react';
+import { Check, ChevronRight, Clock, ShieldCheck, Lock, AlertCircle, Ban, AlertTriangle, UserPlus, Phone, ArrowRight, Eye, EyeOff, MessageCircle, Mail } from 'lucide-react';
 import { Barber, Service, Appointment, BlockedSlot, SlotAvailability, ClientUser, BlockedClient, VipSubscriber, VipClubConfig } from '../types';
 import { SERVICES_CATALOG, MASTER_BARBERS, DEFAULT_VIP_PLANS, INITIAL_CLIENT_USER } from '../data/barberData';
-import { formatCurrencyBRL, generateDatesList, computeSlotAvailability, computeAnyBarberSlotAvailability, countClientsAhead, DEFAULT_BASE_TIME_SLOTS, formatBrazilPhone } from '../utils/formatters';
+import { formatCurrencyBRL, generateDatesList, computeSlotAvailability, computeAnyBarberSlotAvailability, countClientsAhead, DEFAULT_BASE_TIME_SLOTS, formatBrazilPhone, formatBarberWhatsAppUrl } from '../utils/formatters';
 import { validateAppointmentVipCoverage, phonesMatch } from '../utils/vipValidation';
 import { VipValidationBadge } from './VipValidationBadge';
 import { PixPaymentCard } from './PixPaymentCard';
 import { PixConfig, DEFAULT_PIX_CONFIG, getSpecialDateFeeForDate } from '../utils/pix';
-import { QrCode, Mail } from 'lucide-react';
 import {
   findClientByCredentialsInCloud,
   getClientPrimaryCloudId,
@@ -40,6 +39,7 @@ interface BookingWizardProps {
   vipSubscribers?: VipSubscriber[];
   vipConfig?: VipClubConfig;
   shopWhatsApp?: string;
+  whatsappDestination?: 'barber' | 'owner' | 'both';
 }
 
 export const BookingWizard: React.FC<BookingWizardProps> = ({
@@ -67,6 +67,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   vipSubscribers = [],
   vipConfig,
   shopWhatsApp = '(21) 97425-6339',
+  whatsappDestination = 'barber',
 }) => {
   const wizardCardRef = useRef<HTMLDivElement | null>(null);
 
@@ -597,7 +598,10 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
       goToStepFast(3);
       return;
     }
-    if (isPaymentRequiredForBooking && !isPixPaid) {
+    const requiresPixWhatsappStep =
+      !(isCoveredByActiveVip && specialFeeAmount === 0) &&
+      (paymentOption !== 'presencial' || (isCoveredByActiveVip && specialFeeAmount > 0));
+    if ((isPaymentRequiredForBooking || requiresPixWhatsappStep) && !isPixPaid) {
       return;
     }
 
@@ -1171,10 +1175,54 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
             const amountToPay = Math.max(0, totalBookingAmount - amountPaidNow);
             const selectedDateLabel = datesList.find((d) => d.dateStr === selectedDate)?.label || selectedDate;
 
+            const usesPixPayment =
+              !(isCoveredByActiveVip && specialFeeAmount === 0) &&
+              (paymentOption !== 'presencial' || (isCoveredByActiveVip && specialFeeAmount > 0));
+            const mustConfirmPaymentViaWhatsapp =
+              usesPixPayment || (isPaymentRequiredForBooking && !(isCoveredByActiveVip && specialFeeAmount === 0));
+            const needsWhatsappReceiptBeforeFinish = mustConfirmPaymentViaWhatsapp && !isPixPaid;
+
+            const resolvedBarberForWa = selectedBarber || barbers[0] || null;
+            const targetWaPhone =
+              whatsappDestination === 'owner'
+                ? shopWhatsApp
+                : resolvedBarberForWa?.phone || shopWhatsApp;
+
+            const preBookingWaUrl = formatBarberWhatsAppUrl(targetWaPhone, {
+              id: `PRE-${selectedTime.replace(':', '')}`,
+              serviceName: selectedService.name,
+              barberName: selectedBarber ? selectedBarber.name : 'Qualquer Disponível',
+              dateFormatted: selectedDateLabel,
+              time: selectedTime,
+              price: specialFeeAmount > 0 ? totalBookingAmount : selectedService.price,
+              baseServicePrice: specialFeeAmount > 0 ? effectiveServicePrice : undefined,
+              specialDateFee: specialFeeAmount > 0 ? specialFeeAmount : undefined,
+              clientName: currentUser?.name?.trim() || clientName.trim() || 'Cliente',
+              clientPhone: currentUser?.phone?.trim() || currentUser?.email?.trim() || clientPhone.trim() || 'Via App',
+              paymentMethod: usesPixPayment ? 'pix' : 'presencial',
+              paymentType:
+                isCoveredByActiveVip && specialFeeAmount > 0
+                  ? 'total'
+                  : paymentOption === 'pix-total'
+                  ? 'total'
+                  : 'sinal',
+              pixAmount: selectedPixPayNow,
+              clientPaymentChoice: 'paid_with_receipt',
+              coveredByVipPlan: bookingVipValidation.coverageStatus === 'included',
+              status: 'pending_approval',
+            });
+
+            const isFinishDisabled =
+              isSubmitting ||
+              !currentUser ||
+              !!isClientBlocked ||
+              !isSelectedSlotAvailable ||
+              needsWhatsappReceiptBeforeFinish;
+
             return (
-            <div className="space-y-5">
-              {/* Essential Booking Summary (Clean Hairline Layout) */}
-              <div className="p-4 sm:p-5 rounded-xl bg-[#1D2125] border border-white/[0.08] space-y-3">
+            <div className="space-y-4">
+              {/* TOP VISIBLE ACTION BAR & SUMMARY (NO SCROLL NEEDED TO FINALIZE OR CONFIRM RECEIPT ON WHATSAPP) */}
+              <div className="p-4 rounded-xl bg-[#1D2125] border border-[#F59E0B]/40 space-y-3.5 shadow-lg">
                 <div className="flex items-start justify-between gap-3 border-b border-white/[0.06] pb-3">
                   <div className="min-w-0">
                     <h2 className="text-base sm:text-lg font-extrabold text-[#F3F4F6] truncate">
@@ -1192,40 +1240,130 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                   </div>
                 </div>
 
-                <div className="space-y-1.5 text-xs">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[#9CA3AF]">Serviço</span>
-                    <span className="font-mono tabular-nums font-semibold text-[#F3F4F6]">
-                      {isCoveredByActiveVip ? 'R$ 0,00 (Plano VIP)' : formatCurrencyBRL(selectedService.price)}
-                    </span>
-                  </div>
-
-                  {specialFeeAmount > 0 && (
-                    <div className="flex items-center justify-between text-[#FBBF24]">
-                      <span>Taxa p/ marcar a vez (à parte)</span>
-                      <span className="font-mono tabular-nums font-semibold">+ {formatCurrencyBRL(specialFeeAmount)}</span>
-                    </div>
-                  )}
-
-                  <div className="pt-2 border-t border-white/[0.06] flex items-center justify-between gap-4">
-                    <div>
-                      <span className="text-[10px] uppercase text-[#86efac] block">Pago (Pix)</span>
-                      <strong className="text-sm font-mono tabular-nums text-[#86efac]">
-                        {formatCurrencyBRL(amountPaidNow)}
-                      </strong>
-                    </div>
-                    <div className="text-right">
-                      <span className="text-[10px] uppercase text-[#FBBF24] block">A Pagar</span>
-                      <strong className="text-sm font-mono tabular-nums text-[#FBBF24]">
-                        {formatCurrencyBRL(amountToPay)}
-                      </strong>
-                    </div>
-                  </div>
+                {/* Essential Values Line */}
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-[#9CA3AF]">
+                    Serviço: <strong className="font-mono tabular-nums text-[#F3F4F6]">{isCoveredByActiveVip ? 'R$ 0,00 (VIP)' : formatCurrencyBRL(selectedService.price)}</strong>
+                    {specialFeeAmount > 0 && (
+                      <>
+                        {' '}· <span className="text-[#FBBF24]">Taxa: <strong className="font-mono tabular-nums">+{formatCurrencyBRL(specialFeeAmount)}</strong></span>
+                      </>
+                    )}
+                  </span>
+                  <span className="font-mono tabular-nums">
+                    <span className="text-[#86efac]">Pago: <strong>{formatCurrencyBRL(amountPaidNow)}</strong></span>
+                    {' · '}
+                    <span className="text-[#FBBF24]">A Pagar: <strong>{formatCurrencyBRL(amountToPay)}</strong></span>
+                  </span>
                 </div>
 
                 {bookingVipValidation.hasActivePlan && (
-                  <div className="pt-1">
-                    <VipValidationBadge validation={bookingVipValidation} />
+                  <VipValidationBadge validation={bookingVipValidation} />
+                )}
+
+                {/* TOP MANDATORY WHATSAPP RECEIPT & FINALIZE APPOINTMENT ACTIONS */}
+                {currentUser && !isClientBlocked && isSelectedSlotAvailable && (
+                  <div className="pt-2 border-t border-white/[0.08] space-y-2.5">
+                    {mustConfirmPaymentViaWhatsapp && (
+                      needsWhatsappReceiptBeforeFinish ? (
+                        <div className="p-3 rounded-lg bg-[#111913] border border-[#25D366]/50 space-y-2">
+                          <span className="text-[11px] text-[#d1fae5] block leading-snug">
+                            <strong className="text-[#86efac]">Passo 1 (Obrigatório):</strong> Após fazer o Pix de{' '}
+                            <strong className="font-mono tabular-nums text-[#FBBF24]">{formatCurrencyBRL(selectedPixPayNow)}</strong> abaixo, toque para enviar o comprovante no WhatsApp e liberar o botão de finalizar:
+                          </span>
+                          <a
+                            href={preBookingWaUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={() => setIsPixPaid(true)}
+                            className="w-full h-11 px-4 rounded-lg bg-[#25D366] hover:bg-[#20ba59] active:scale-[0.99] text-[#052e16] font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-all"
+                          >
+                            <MessageCircle className="w-4 h-4 fill-current shrink-0" />
+                            <span>Confirmar Pagamento e Enviar Comprovante no WhatsApp</span>
+                          </a>
+                        </div>
+                      ) : (
+                        <div className="px-3 py-2 rounded-lg bg-[#142318] border border-[#25D366]/45 flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <span className="text-[#86efac] font-semibold flex items-center gap-1.5">
+                            <Check className="w-4 h-4 text-[#25D366] shrink-0" />
+                            Comprovante enviado no WhatsApp — toque abaixo para finalizar
+                          </span>
+                          <a
+                            href={preBookingWaUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-[11px] font-bold text-[#FBBF24] hover:underline shrink-0"
+                          >
+                            Reabrir WhatsApp
+                          </a>
+                        </div>
+                      )
+                    )}
+
+                    <div className="flex flex-col sm:flex-row items-center justify-between gap-2.5">
+                      <button
+                        type="button"
+                        onClick={handleConfirm}
+                        disabled={isFinishDisabled}
+                        className={`w-full sm:flex-1 h-12 px-6 rounded-lg font-black text-sm tracking-wide uppercase transition-all flex items-center justify-center gap-2 ${
+                          isFinishDisabled
+                            ? 'bg-[#151719] text-[#FBBF24]/80 border border-[#F59E0B]/30 cursor-not-allowed'
+                            : 'bg-[#F59E0B] hover:bg-[#D97706] text-[#0C0D0E] shadow-[0_8px_24px_rgba(245,158,11,0.28)] active:scale-[0.98]'
+                        }`}
+                      >
+                        {isSubmitting ? (
+                          <span className="flex items-center gap-2">
+                            <span className="w-4 h-4 border-2 border-[#0C0D0E] border-t-transparent rounded-full animate-spin" />
+                            Finalizando...
+                          </span>
+                        ) : needsWhatsappReceiptBeforeFinish ? (
+                          <>
+                            <Lock className="w-4 h-4 text-[#F59E0B]" />
+                            <span>Envie o Comprovante no Zap Acima</span>
+                          </>
+                        ) : (
+                          <>
+                            <Check className="w-4 h-4 stroke-[3]" />
+                            <span>Finalizar Agendamento</span>
+                          </>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handlePrevStep}
+                        className="h-11 px-4 text-xs font-semibold text-[#9CA3AF] hover:text-[#F3F4F6] shrink-0"
+                      >
+                        ← Alterar Horário
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {(!currentUser || isClientBlocked || !isSelectedSlotAvailable) && (
+                  <div className="pt-2 border-t border-white/[0.08] flex flex-col sm:flex-row items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={handleConfirm}
+                      disabled={isFinishDisabled}
+                      className="w-full sm:flex-1 h-12 px-6 rounded-lg bg-[#151719] text-[#FBBF24] border border-[#F59E0B]/35 font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 cursor-not-allowed"
+                    >
+                      <Lock className="w-4 h-4 text-[#F59E0B]" />
+                      <span>
+                        {isClientBlocked
+                          ? 'Agendamento Bloqueado'
+                          : !currentUser
+                          ? 'Entre ou Cadastre-se Abaixo para Finalizar'
+                          : 'Horário Já Reservado — Altere o Horário'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handlePrevStep}
+                      className="h-11 px-4 text-xs font-semibold text-[#9CA3AF] hover:text-[#F3F4F6] shrink-0"
+                    >
+                      ← Alterar Horário
+                    </button>
                   </div>
                 )}
               </div>
@@ -1679,7 +1817,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                     )}
 
                     {/* Clean Code & Key Only Pix Card (no QR image) */}
-                    {(paymentOption !== 'presencial' || (isCoveredByActiveVip && specialFeeAmount > 0)) && (
+                    {usesPixPayment && (
                       <div className="animate-in fade-in duration-150">
                         <PixPaymentCard
                           totalAmount={totalBookingAmount}
@@ -1713,6 +1851,17 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                               : undefined
                           }
                           hideSinalToggle={isCoveredByActiveVip && specialFeeAmount > 0}
+                          isConfirmed={isPixPaid}
+                          whatsappReceiptUrl={preBookingWaUrl}
+                          confirmedText='Comprovante enviado no WhatsApp — clique em "Finalizar Agendamento" acima.'
+                          onPaymentTypeChange={(type) => {
+                            if (isCoveredByActiveVip && specialFeeAmount > 0) {
+                              setPaymentOption('pix-total');
+                            } else {
+                              setPaymentOption(type === 'total' ? 'pix-total' : 'pix-sinal');
+                            }
+                            setIsPixPaid(false);
+                          }}
                           onPaymentConfirmed={(type) => {
                             if (isCoveredByActiveVip && specialFeeAmount > 0) {
                               setPaymentOption('pix-total');
@@ -1766,67 +1915,6 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                   </button>
                 </div>
               )}
-
-              <div className="pt-1 flex flex-col sm:flex-row items-center justify-between gap-3">
-                <button
-                  type="button"
-                  onClick={handlePrevStep}
-                  className="px-4 py-2 text-xs font-semibold text-[#9CA3AF] hover:text-[#F3F4F6]"
-                >
-                  ← Alterar Data ou Horário
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleConfirm}
-                  disabled={
-                    isSubmitting ||
-                    !currentUser ||
-                    !!isClientBlocked ||
-                    !isSelectedSlotAvailable ||
-                    (isPaymentRequiredForBooking && !isPixPaid)
-                  }
-                  className={`w-full sm:w-auto h-[52px] px-8 rounded-md font-bold text-sm tracking-wide uppercase transition-all flex items-center justify-center gap-2 ${
-                    isClientBlocked
-                      ? 'bg-red-950/50 text-red-400 border border-red-500/40 cursor-not-allowed opacity-80'
-                      : !currentUser || !isSelectedSlotAvailable || (isPaymentRequiredForBooking && !isPixPaid)
-                      ? 'bg-[#1D2125] text-[#FBBF24] border border-[#F59E0B]/40 cursor-not-allowed opacity-90'
-                      : 'bg-[#F59E0B] hover:bg-[#D97706] text-[#0C0D0E] shadow-[0_8px_24px_rgba(245,158,11,0.25)] active:scale-[0.98]'
-                  }`}
-                >
-                  {isClientBlocked ? (
-                    <>
-                      <Ban className="w-4 h-4 text-red-400" />
-                      <span>Agendamento Bloqueado</span>
-                    </>
-                  ) : !currentUser ? (
-                    <>
-                      <Lock className="w-4 h-4 text-[#F59E0B]" />
-                      <span>Cadastre-se Acima para Reservar</span>
-                    </>
-                  ) : !isSelectedSlotAvailable ? (
-                    <>
-                      <Lock className="w-4 h-4 text-[#F59E0B]" />
-                      <span>Horário Já Reservado</span>
-                    </>
-                  ) : isPaymentRequiredForBooking && !isPixPaid ? (
-                    <>
-                      <Lock className="w-4 h-4 text-[#F59E0B]" />
-                      <span>Informe o Envio do Pix Acima</span>
-                    </>
-                  ) : isSubmitting ? (
-                    <span className="flex items-center gap-2">
-                      <span className="w-4 h-4 border-2 border-[#0C0D0E] border-t-transparent rounded-full animate-spin" />
-                      Reservando horário...
-                    </span>
-                  ) : (
-                    <>
-                      <Clock className="w-4 h-4" />
-                      <span>Reservar Horário</span>
-                    </>
-                  )}
-                </button>
-              </div>
             </div>
             );
           })()}

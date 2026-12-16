@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Copy, Check, ShieldCheck, Clock, AlertCircle, MessageCircle } from 'lucide-react';
+import { Copy, Check, ShieldCheck, Clock, MessageCircle } from 'lucide-react';
 import { formatCurrencyBRL } from '../utils/formatters';
 import { generatePixPayload, DEFAULT_PIX_CONFIG, PixConfig } from '../utils/pix';
 
@@ -9,6 +9,7 @@ interface PixPaymentCardProps {
   pixConfig?: PixConfig;
   initialPaymentType?: 'sinal' | 'total';
   alreadyPaid?: boolean;
+  isConfirmed?: boolean;
   whatsappReceiptUrl?: string;
   onPaymentConfirmed?: (type: 'sinal' | 'total', amount: number) => void;
   onPaymentTypeChange?: (type: 'sinal' | 'total', amount: number) => void;
@@ -18,6 +19,7 @@ interface PixPaymentCardProps {
   customTotalLabel?: string;
   hideSinalToggle?: boolean;
   depositNotice?: string;
+  confirmedText?: string;
 }
 
 export const PixPaymentCard: React.FC<PixPaymentCardProps> = ({
@@ -26,6 +28,7 @@ export const PixPaymentCard: React.FC<PixPaymentCardProps> = ({
   pixConfig = DEFAULT_PIX_CONFIG,
   initialPaymentType,
   alreadyPaid = false,
+  isConfirmed = false,
   whatsappReceiptUrl,
   onPaymentConfirmed,
   onPaymentTypeChange,
@@ -33,7 +36,8 @@ export const PixPaymentCard: React.FC<PixPaymentCardProps> = ({
   customDepositLabel,
   customTotalLabel,
   hideSinalToggle = false,
-  depositNotice
+  depositNotice,
+  confirmedText = 'Comprovante enviado no WhatsApp.'
 }) => {
   const depositPercent = pixConfig.depositPercentage || 50;
   const hasCustomDeposit = typeof customDepositAmount === 'number' && customDepositAmount > 0;
@@ -249,23 +253,39 @@ export const PixPaymentCard: React.FC<PixPaymentCardProps> = ({
           <ShieldCheck className="w-4 h-4 text-[#25D366] shrink-0" />
           <span>Pagamento confirmado pela barbearia.</span>
         </div>
-      ) : pixReported ? (
+      ) : pixReported || isConfirmed ? (
         <div className="pt-1 space-y-2">
-          <div className="flex items-center gap-2 text-xs text-[#FDE68A] font-semibold">
-            <AlertCircle className="w-4 h-4 text-[#F59E0B] shrink-0" />
-            <span>Pix informado. Envie o comprovante no WhatsApp para liberar o horário.</span>
+          <div className="flex items-center gap-2 text-xs text-[#86efac] font-semibold">
+            <Check className="w-4 h-4 text-[#25D366] shrink-0" />
+            <span>{confirmedText}</span>
           </div>
           {whatsappReceiptUrl && (
             <a
               href={whatsappReceiptUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="w-full h-11 px-3 rounded-lg bg-[#25D366] hover:bg-[#20ba59] text-[#052e16] font-black text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 transition-all"
+              className="w-full h-11 px-3 rounded-lg bg-[#142318] hover:bg-[#1b3021] border border-[#25D366]/45 text-[#86efac] font-bold text-xs flex items-center justify-center gap-1.5 transition-all"
             >
-              <MessageCircle className="w-4 h-4 fill-current" />
-              <span>Enviar Comprovante no WhatsApp</span>
+              <MessageCircle className="w-4 h-4" />
+              <span>Reabrir WhatsApp para Enviar Comprovante</span>
             </a>
           )}
+        </div>
+      ) : whatsappReceiptUrl ? (
+        <div className="pt-1 space-y-1.5">
+          <p className="text-[11px] text-[#FDE68A] leading-snug">
+            Após pagar no seu banco, clique abaixo para abrir o WhatsApp, enviar o comprovante e liberar a finalização:
+          </p>
+          <a
+            href={whatsappReceiptUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={handleReportPixSent}
+            className="w-full h-11 px-4 rounded-lg bg-[#25D366] hover:bg-[#20ba59] active:scale-[0.99] text-[#052e16] font-black text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 transition-all"
+          >
+            <MessageCircle className="w-4 h-4 fill-current shrink-0" />
+            <span>Enviar Comprovante no WhatsApp</span>
+          </a>
         </div>
       ) : (
         <button

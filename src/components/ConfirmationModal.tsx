@@ -51,7 +51,11 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
     if (appointment?.clientPaymentChoice) {
       setPaymentDecision(appointment.clientPaymentChoice);
       setShowPixCard(appointment.clientPaymentChoice === 'paid_with_receipt');
-    } else if (appointment?.paymentStatus === 'paid' || appointment?.pixStatus === 'paid') {
+    } else if (
+      appointment?.paymentStatus === 'paid' ||
+      appointment?.paymentStatus === 'partial' ||
+      appointment?.pixStatus === 'paid'
+    ) {
       setPaymentDecision('paid_with_receipt');
       setShowPixCard(false);
     } else {
@@ -62,7 +66,10 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
 
   if (!appointment) return null;
 
-  const isVerifiedPaid = appointment.paymentStatus === 'paid' || appointment.pixStatus === 'paid';
+  const isVerifiedPaid =
+    appointment.paymentStatus === 'paid' ||
+    appointment.paymentStatus === 'partial' ||
+    appointment.pixStatus === 'paid';
   const isVipFree = Boolean(appointment.coveredByVipPlan && !(appointment.specialDateFee && appointment.specialDateFee > 0));
   const resolvedDecision: 'paid_with_receipt' | 'not_paid' | null =
     isVipFree || isVerifiedPaid

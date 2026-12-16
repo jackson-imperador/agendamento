@@ -55,7 +55,8 @@ import {
   computeSlotAvailability,
   playNotificationChime,
   getWhatsAppPaymentSummaryLines,
-  formatClientApprovalWhatsAppUrl
+  formatClientApprovalWhatsAppUrl,
+  resolveAppointmentFeeAmount
 } from '../utils/formatters';
 import { MetricsScreen } from './MetricsScreen';
 import { ClientsTab } from './ClientsTab';
@@ -123,6 +124,16 @@ interface AdminPortalScreenProps {
   cloudSyncStatus?: 'idle' | 'saving' | 'saved' | 'error';
   cloudSyncError?: string | null;
   onForceSyncAllToCloud?: () => Promise<void> | void;
+  onRefreshCloudData?: () => Promise<{
+    ok: boolean;
+    newCallsCount: number;
+    pendingApprovalCount: number;
+    syncedAt: string;
+    requiresGoogleAuth?: boolean;
+    error?: string;
+  }>;
+  isRefreshingCloud?: boolean;
+  lastCloudSyncAt?: string | null;
 }
 
 const HERO_PRESETS = [
@@ -196,12 +207,31 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
   isCloudAdminConnected = false,
   cloudSyncStatus = 'idle',
   cloudSyncError = null,
-  onForceSyncAllToCloud
+  onForceSyncAllToCloud,
+  onRefreshCloudData,
+  isRefreshingCloud = false,
+  lastCloudSyncAt = null
 }) => {
   const [activeTab, setActiveTab] = useState<string>(initialTab);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [isNotifDrawerOpen, setIsNotifDrawerOpen] = useState<boolean>(false);
   const unreadNotifsCount = notifications.filter((n) => !n.read).length;
+
+  const handleManualCloudRefresh = async () => {
+    if (!onRefreshCloudData) return;
+    const res = await onRefreshCloudData();
+    if (!res.ok) {
+      notify(res.error || 'Não foi possível atualizar da nuvem agora.');
+      return;
+    }
+    if (res.newCallsCount > 0) {
+      notify(`${res.newCallsCount} nova(s) chamada(s) recebida(s) da nuvem!`);
+    } else if (res.pendingApprovalCount > 0) {
+      notify(`Nuvem atualizada! ${res.pendingApprovalCount} reserva(s) aguardando liberação.`);
+    } else {
+      notify('Nuvem atualizada! Nenhuma nova chamada no momento.');
+    }
+  };
 
   // Local state for editing
   const [localServices, setLocalServices] = useState<Service[]>(services);
@@ -878,16 +908,41 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
     notify(`Status alterado para "${labelMap[newStatus] || newStatus}".`);
   };
 
-  const handleApproveAndReleaseAppointment = (id: string, markAsPaid = false) => {
-    const updated = appointments.map((a) =>
-      a.id === id
-        ? {
-            ...a,
-            status: 'confirmed' as const,
-            ...(markAsPaid ? { pixStatus: 'paid' as const, paymentStatus: 'paid' as const } : {}),
-          }
-        : a
-    );
+  const handleApproveWithPaymentMode = (id: string, mode: 'none' | 'fee' | 'full') => {
+    const target = appointments.find((a) => a.id === id);
+    const feeAmt = target ? resolveAppointmentFeeAmount(target, localPixConfig) : 0;
+    const updated = appointments.map((a) => {
+      if (a.id !== id) return a;
+      if (mode === 'fee') {
+        const effectiveFee = resolveAppointmentFeeAmount(a, localPixConfig);
+        return {
+          ...a,
+          status: 'confirmed' as const,
+          paymentStatus: 'partial' as const,
+          pixStatus: 'paid' as const,
+          paymentMethod: 'pix' as const,
+          paymentType: 'sinal' as const,
+          pixAmount: effectiveFee,
+          clientPaymentChoice: 'paid_with_receipt' as const,
+        };
+      }
+      if (mode === 'full') {
+        return {
+          ...a,
+          status: 'confirmed' as const,
+          paymentStatus: 'paid' as const,
+          pixStatus: 'paid' as const,
+          paymentMethod: 'pix' as const,
+          paymentType: 'total' as const,
+          pixAmount: a.price,
+          clientPaymentChoice: 'paid_with_receipt' as const,
+        };
+      }
+      return {
+        ...a,
+        status: 'confirmed' as const,
+      };
+    });
     onUpdateAppointments(updated);
     if (onUpdateNotifications) {
       const hasUnreadMatch = notifications.some((n) => n.appointmentId === id && !n.read);
@@ -897,24 +952,60 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
         );
       }
     }
-    notify(
-      markAsPaid
-        ? 'Pagamento confirmado e horário LIBERADO! Envie a confirmação no WhatsApp do cliente.'
-        : 'Horário confirmado e LIBERADO! Envie a confirmação no WhatsApp do cliente.'
-    );
+    if (mode === 'fee') {
+      notify(
+        `Taxa (${formatCurrencyBRL(feeAmt)}) confirmada e horário LIBERADO! Restante fica pendente para o serviço.`
+      );
+    } else if (mode === 'full') {
+      notify('Pagamento TOTAL confirmado e horário LIBERADO! Envie a confirmação no WhatsApp do cliente.');
+    } else {
+      notify('Horário confirmado e LIBERADO! Envie a confirmação no WhatsApp do cliente.');
+    }
   };
 
-  const handleToggleAdminPaymentStatus = (id: string, currentlyPaid: boolean) => {
-    const nextStatus: 'pending' | 'paid' = currentlyPaid ? 'pending' : 'paid';
-    const updated = appointments.map((a) =>
-      a.id === id ? { ...a, pixStatus: nextStatus, paymentStatus: nextStatus } : a
-    );
+  const handleSetAdminPaymentMode = (id: string, mode: 'pending' | 'partial' | 'paid') => {
+    const target = appointments.find((a) => a.id === id);
+    const feeAmt = target ? resolveAppointmentFeeAmount(target, localPixConfig) : 0;
+    const updated = appointments.map((a) => {
+      if (a.id !== id) return a;
+      if (mode === 'partial') {
+        const effectiveFee = resolveAppointmentFeeAmount(a, localPixConfig);
+        return {
+          ...a,
+          paymentStatus: 'partial' as const,
+          pixStatus: 'paid' as const,
+          paymentMethod: 'pix' as const,
+          paymentType: 'sinal' as const,
+          pixAmount: effectiveFee,
+          clientPaymentChoice: 'paid_with_receipt' as const,
+        };
+      }
+      if (mode === 'paid') {
+        return {
+          ...a,
+          paymentStatus: 'paid' as const,
+          pixStatus: 'paid' as const,
+          paymentMethod: 'pix' as const,
+          paymentType: 'total' as const,
+          pixAmount: a.price,
+          clientPaymentChoice: 'paid_with_receipt' as const,
+        };
+      }
+      return {
+        ...a,
+        paymentStatus: 'pending' as const,
+        pixStatus: 'pending' as const,
+        pixAmount: 0,
+      };
+    });
     onUpdateAppointments(updated);
-    notify(
-      nextStatus === 'paid'
-        ? 'Pagamento confirmado como PAGO!'
-        : 'Pagamento marcado como PENDENTE.'
-    );
+    if (mode === 'partial') {
+      notify(`Marcado como TAXA PAGA (${formatCurrencyBRL(feeAmt)}) — falta pagar o restante do serviço.`);
+    } else if (mode === 'paid') {
+      notify('Marcado como PAGO TODO O SERVIÇO (Quitado)!');
+    } else {
+      notify('Pagamento marcado como PENDENTE.');
+    }
   };
 
   const filteredAppointments = useMemo(() => {
@@ -1422,6 +1513,28 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
               )
             )}
 
+            {onRefreshCloudData && (
+              <button
+                type="button"
+                onClick={handleManualCloudRefresh}
+                disabled={isRefreshingCloud}
+                className="h-8 sm:h-9 px-2.5 sm:px-3 rounded-lg bg-[#1D2125] hover:bg-[#252A30] disabled:opacity-60 border border-[#F59E0B]/45 text-[#FBBF24] text-[11px] font-black flex items-center gap-1.5 transition-all active:scale-95"
+                title={
+                  lastCloudSyncAt
+                    ? `Atualizar chamados e agendamentos da nuvem (última sync: ${lastCloudSyncAt})`
+                    : 'Atualizar chamados e agendamentos direto da nuvem'
+                }
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingCloud ? 'animate-spin' : ''}`} />
+                <span>{isRefreshingCloud ? 'Atualizando...' : 'Atualizar Nuvem'}</span>
+                {lastCloudSyncAt && !isRefreshingCloud && (
+                  <span className="hidden lg:inline text-[9px] font-mono text-[#9CA3AF]">
+                    ({lastCloudSyncAt})
+                  </span>
+                )}
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setIsNotifDrawerOpen((o) => !o)}
@@ -1493,7 +1606,18 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                     Central de Chamadas ao Vivo ({unreadNotifsCount} não lida{unreadNotifsCount === 1 ? '' : 's'})
                   </strong>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {onRefreshCloudData && (
+                    <button
+                      type="button"
+                      onClick={handleManualCloudRefresh}
+                      disabled={isRefreshingCloud}
+                      className="px-2.5 py-1 rounded-lg bg-[#1D2125] hover:bg-[#25282c] disabled:opacity-60 text-[11px] font-black text-[#FBBF24] border border-[#F59E0B]/40 flex items-center gap-1.5"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${isRefreshingCloud ? 'animate-spin' : ''}`} />
+                      <span>{isRefreshingCloud ? 'Buscando...' : 'Atualizar Agora'}</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -1551,9 +1675,8 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                     const waPhone = cleanDigits.length <= 11 ? `55${cleanDigits}` : cleanDigits;
                     const isMatchingPending = matchingAppt?.status === 'pending_approval';
                     const isMatchingConfirmed = matchingAppt?.status === 'confirmed';
-                    const isMatchingPaid = Boolean(
-                      matchingAppt && (matchingAppt.paymentStatus === 'paid' || matchingAppt.pixStatus === 'paid')
-                    );
+                    const feeAmt = matchingAppt ? resolveAppointmentFeeAmount(matchingAppt, localPixConfig) : 0;
+                    const hasSplitFeeOption = Boolean(matchingAppt && feeAmt > 0 && feeAmt < matchingAppt.price - 0.01);
                     const waHref =
                       isMatchingConfirmed && matchingAppt
                         ? formatClientApprovalWhatsAppUrl(matchingAppt.clientPhone, matchingAppt)
@@ -1592,7 +1715,9 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                                   : 'text-[#ffb4ab] bg-[#241315] border-red-400/35'
                               }`}
                             >
-                              {paySummary.statusLabel}
+                              {paySummary.isPartialPaid
+                                ? `Taxa ${formatCurrencyBRL(paySummary.paidAmount)} Paga · Falta ${formatCurrencyBRL(paySummary.remainingAmount)}`
+                                : paySummary.statusLabel}
                             </span>
                           </div>
                           <p className="text-[11px] text-[#9CA3AF]">
@@ -1610,14 +1735,40 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
 
                         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                           {isMatchingPending && matchingAppt && (
-                            <button
-                              type="button"
-                              onClick={() => handleApproveAndReleaseAppointment(matchingAppt.id, !isMatchingPaid)}
-                              className="px-2.5 py-1.5 rounded-lg bg-[#25D366] hover:bg-[#20ba59] text-[#052e16] font-black text-[11px] flex items-center gap-1"
-                            >
-                              <CheckCircle2 className="w-3 h-3" />
-                              <span>{isMatchingPaid ? 'Liberar Horário' : 'Pago ✓ + Liberar'}</span>
-                            </button>
+                            <>
+                              {hasSplitFeeOption && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleApproveWithPaymentMode(matchingAppt.id, 'fee')}
+                                  className="px-2.5 py-1.5 rounded-lg bg-[#F59E0B] hover:bg-[#D97706] text-[#0C0D0E] font-black text-[11px] flex items-center gap-1"
+                                  title={`Confirmar só a taxa de ${formatCurrencyBRL(feeAmt)} e liberar o horário`}
+                                >
+                                  <CheckCircle2 className="w-3 h-3" />
+                                  <span>Pago Taxa ({formatCurrencyBRL(feeAmt)}) + Liberar</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => handleApproveWithPaymentMode(matchingAppt.id, 'full')}
+                                className="px-2.5 py-1.5 rounded-lg bg-[#25D366] hover:bg-[#20ba59] text-[#052e16] font-black text-[11px] flex items-center gap-1"
+                                title="Confirmar pagamento completo de todo o serviço e liberar"
+                              >
+                                <CheckCircle2 className="w-3 h-3" />
+                                <span>
+                                  {hasSplitFeeOption
+                                    ? `Pago Tudo (${formatCurrencyBRL(matchingAppt.price)}) + Liberar`
+                                    : 'Pago ✓ + Liberar'}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleApproveWithPaymentMode(matchingAppt.id, 'none')}
+                                className="px-2.5 py-1.5 rounded-lg bg-[#1D2125] hover:bg-[#272c32] text-[#F3F4F6] border border-white/15 font-bold text-[11px] flex items-center gap-1"
+                              >
+                                <Unlock className="w-3 h-3 text-[#F59E0B]" />
+                                <span>Só Liberar</span>
+                              </button>
+                            </>
                           )}
                           {cleanDigits.length >= 8 && (
                             <a
@@ -2809,15 +2960,28 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
             )}
 
             <div className="bg-[#151719] p-3 sm:p-4 rounded-xl sm:rounded-2xl border border-white/[0.08] flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 sm:gap-3">
-              <div className="relative flex-1">
-                <Search className="w-4 h-4 absolute left-3 top-3 sm:top-2.5 text-[#9CA3AF]" />
-                <input
-                  type="text"
-                  placeholder="Buscar cliente, telefone ou ID..."
-                  value={appointmentSearch}
-                  onChange={(e) => setAppointmentSearch(e.target.value)}
-                  className="w-full h-10 sm:h-9 pl-9 pr-3 bg-[#0C0D0E] border border-white/10 rounded-lg text-[#F3F4F6] text-base sm:text-xs focus:border-[#F59E0B] focus:outline-none"
-                />
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 flex-1">
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 absolute left-3 top-3 sm:top-2.5 text-[#9CA3AF]" />
+                  <input
+                    type="text"
+                    placeholder="Buscar cliente, telefone ou ID..."
+                    value={appointmentSearch}
+                    onChange={(e) => setAppointmentSearch(e.target.value)}
+                    className="w-full h-10 sm:h-9 pl-9 pr-3 bg-[#0C0D0E] border border-white/10 rounded-lg text-[#F3F4F6] text-base sm:text-xs focus:border-[#F59E0B] focus:outline-none"
+                  />
+                </div>
+                {onRefreshCloudData && (
+                  <button
+                    type="button"
+                    onClick={handleManualCloudRefresh}
+                    disabled={isRefreshingCloud}
+                    className="h-10 sm:h-9 px-3.5 rounded-lg bg-[#1D2125] hover:bg-[#252A30] disabled:opacity-60 border border-[#F59E0B]/40 text-[#FBBF24] text-xs font-black flex items-center justify-center gap-1.5 shrink-0 transition-all active:scale-95"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingCloud ? 'animate-spin' : ''}`} />
+                    <span>{isRefreshingCloud ? 'Atualizando...' : 'Atualizar Chamados'}</span>
+                  </button>
+                )}
               </div>
 
               <div className="flex items-center gap-1 bg-[#0C0D0E] p-1 rounded-lg border border-white/10 w-full sm:w-auto overflow-x-auto scrollbar-none">
@@ -2885,7 +3049,12 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                 </div>
               ) : (
                 filteredAppointments.map((appt) => {
-                  const isPaid = appt.paymentStatus === 'paid' || appt.pixStatus === 'paid';
+                  const paySummary = getWhatsAppPaymentSummaryLines(appt);
+                  const feeAmt = resolveAppointmentFeeAmount(appt, localPixConfig);
+                  const hasSplitFeeOption = feeAmt > 0 && feeAmt < appt.price - 0.01;
+                  const isPartialPaid = paySummary.isPartialPaid;
+                  const isFullPaid = paySummary.isPaidDeclaration && !isPartialPaid;
+                  const isUnconfirmedPaid = appt.paymentStatus === 'pending' && appt.pixStatus !== 'paid';
                   const isPendingApproval = appt.status === 'pending_approval';
                   const clientApprovalWaUrl = appt.clientPhone
                     ? formatClientApprovalWhatsAppUrl(appt.clientPhone, appt)
@@ -2923,7 +3092,7 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                               </span>
                             </div>
 
-                            <div className="flex items-center gap-1.5 shrink-0">
+                            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                               <span
                                 className={`text-[9px] font-bold uppercase px-2 py-0.5 rounded-sm flex items-center gap-1 ${
                                   appt.status === 'cancelled'
@@ -2958,13 +3127,19 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                                 </span>
                               </span>
                               <span
-                                className={`text-[9px] font-bold uppercase px-2 py-0.5 rounded-sm ${
-                                  isPaid
-                                    ? 'bg-[#86efac]/15 text-[#86efac] border border-[#86efac]/30'
-                                    : 'bg-[#F59E0B]/15 text-[#F59E0B] border border-[#F59E0B]/30'
+                                className={`text-[9px] font-bold uppercase px-2 py-0.5 rounded-sm border ${
+                                  isFullPaid
+                                    ? 'bg-[#86efac]/15 text-[#86efac] border-[#86efac]/30'
+                                    : isPartialPaid
+                                    ? 'bg-[#F59E0B]/15 text-[#FDE68A] border-[#F59E0B]/40'
+                                    : 'bg-[#F59E0B]/15 text-[#F59E0B] border-[#F59E0B]/30'
                                 }`}
                               >
-                                {isPaid ? 'Pago' : 'Pendente'}
+                                {isFullPaid
+                                  ? 'Pago Tudo ✓'
+                                  : isPartialPaid
+                                  ? `Taxa ${formatCurrencyBRL(paySummary.paidAmount)} Paga · Falta ${formatCurrencyBRL(paySummary.remainingAmount)}`
+                                  : 'Pendente'}
                               </span>
                             </div>
                           </div>
@@ -2990,15 +3165,66 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                           {/* Visual VIP Plan Validation */}
                           <VipValidationBadge validation={vipValidation} />
 
-                          {!isPaid && appt.clientPaymentChoice === 'paid_with_receipt' && (
+                          {isUnconfirmedPaid && appt.clientPaymentChoice === 'paid_with_receipt' && (
                             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#142318] border border-[#25D366]/40 text-[#86efac] text-[10px] font-bold">
-                              ⚡ Cliente informou Pix PAGO · Conferir comprovante no WhatsApp
+                              ⚡ Cliente informou Pix PAGO ({appt.paymentType === 'sinal' ? `Taxa ${formatCurrencyBRL(feeAmt)}` : 'Todo o Serviço'}) · Conferir comprovante no WhatsApp
                             </span>
                           )}
-                          {!isPaid && appt.clientPaymentChoice === 'not_paid' && (
+                          {isUnconfirmedPaid && appt.clientPaymentChoice === 'not_paid' && (
                             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#221A10] border border-[#F59E0B]/35 text-[#FDE68A] text-[10px] font-bold">
                               ⏳ Cliente informou: Serviço Ainda Não Pago
                             </span>
+                          )}
+
+                          {/* 3-Way Explicit Payment Control: Pendente | Taxa | Pago Tudo */}
+                          {appt.status !== 'cancelled' && (
+                            <div className="flex flex-wrap items-center gap-2 pt-1">
+                              <span className="text-[10px] font-bold uppercase tracking-wider text-[#9CA3AF]">
+                                Confirmar Recebido:
+                              </span>
+                              <div className="inline-flex flex-wrap items-center rounded-lg bg-[#0C0D0E] p-0.5 border border-white/10 gap-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleSetAdminPaymentMode(appt.id, 'pending')}
+                                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all flex items-center gap-1 ${
+                                    isUnconfirmedPaid
+                                      ? 'bg-[#F59E0B] text-[#0C0D0E] font-black shadow-sm'
+                                      : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
+                                  }`}
+                                >
+                                  <Clock className="w-3 h-3" />
+                                  <span>Pendente</span>
+                                </button>
+                                {hasSplitFeeOption && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSetAdminPaymentMode(appt.id, 'partial')}
+                                    className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all flex items-center gap-1 ${
+                                      isPartialPaid
+                                        ? 'bg-[#FBBF24] text-[#0C0D0E] font-black shadow-sm'
+                                        : 'text-[#FDE68A] hover:bg-white/5'
+                                    }`}
+                                    title={`Confirma apenas a taxa de ${formatCurrencyBRL(feeAmt)} e mantém o serviço à parte para pagar`}
+                                  >
+                                    <DollarSign className="w-3 h-3" />
+                                    <span>Taxa ({formatCurrencyBRL(feeAmt)})</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => handleSetAdminPaymentMode(appt.id, 'paid')}
+                                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all flex items-center gap-1 ${
+                                    isFullPaid
+                                      ? 'bg-[#25D366] text-[#0C0D0E] font-black shadow-sm'
+                                      : 'text-[#86efac] hover:bg-white/5'
+                                  }`}
+                                  title="Confirma que pagou 100% de todo o serviço"
+                                >
+                                  <CheckCircle2 className="w-3 h-3" />
+                                  <span>Pago Tudo ({formatCurrencyBRL(appt.price)})</span>
+                                </button>
+                              </div>
+                            </div>
                           )}
 
                           {appt.clientNotes && (
@@ -3016,6 +3242,11 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                               <span className="text-lg font-black font-mono text-[#FBBF24] block leading-tight tabular-nums">
                                 {formatCurrencyBRL(appt.price)}
                               </span>
+                              {!paySummary.isVipFree && isPartialPaid && (
+                                <span className="text-[10px] text-[#86efac] font-bold block tabular-nums">
+                                  Taxa paga: {formatCurrencyBRL(paySummary.paidAmount)} · Falta {formatCurrencyBRL(paySummary.remainingAmount)}
+                                </span>
+                              )}
                               {appt.specialDateFee && appt.specialDateFee > 0 && (
                                 <span className="text-[10px] text-[#F59E0B] font-semibold block">
                                   Inclui +{formatCurrencyBRL(appt.specialDateFee)} taxa p/ marcar a vez (à parte)
@@ -3027,24 +3258,36 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                           <div className="grid grid-cols-2 sm:flex flex-wrap items-center gap-2 w-full md:w-auto">
                             {isPendingApproval && (
                               <>
-                                <button
-                                  type="button"
-                                  onClick={() => handleApproveAndReleaseAppointment(appt.id, false)}
-                                  className="h-11 md:h-9 px-3.5 rounded-xl md:rounded-lg bg-[#25D366] hover:bg-[#20ba59] text-[#052e16] text-xs font-black flex items-center justify-center gap-1.5 transition-all active:scale-95 shadow-md col-span-2 sm:col-span-1"
-                                >
-                                  <CheckCircle2 className="w-3.5 h-3.5" />
-                                  <span>Confirmar e Liberar</span>
-                                </button>
-                                {!isPaid && (
+                                {hasSplitFeeOption && (
                                   <button
                                     type="button"
-                                    onClick={() => handleApproveAndReleaseAppointment(appt.id, true)}
-                                    className="h-11 md:h-9 px-3.5 rounded-xl md:rounded-lg bg-[#F59E0B] hover:bg-[#D97706] text-[#0C0D0E] text-xs font-black flex items-center justify-center gap-1.5 transition-all active:scale-95 shadow-md col-span-2 sm:col-span-1"
+                                    onClick={() => handleApproveWithPaymentMode(appt.id, 'fee')}
+                                    className="h-11 md:h-9 px-3 rounded-xl md:rounded-lg bg-[#F59E0B] hover:bg-[#D97706] text-[#0C0D0E] text-xs font-black flex items-center justify-center gap-1.5 transition-all active:scale-95 shadow-md col-span-2 sm:col-span-1"
                                   >
                                     <CheckCircle2 className="w-3.5 h-3.5" />
-                                    <span>Pago ✓ + Liberar</span>
+                                    <span>Pago Taxa ({formatCurrencyBRL(feeAmt)}) + Liberar</span>
                                   </button>
                                 )}
+                                <button
+                                  type="button"
+                                  onClick={() => handleApproveWithPaymentMode(appt.id, 'full')}
+                                  className="h-11 md:h-9 px-3 rounded-xl md:rounded-lg bg-[#25D366] hover:bg-[#20ba59] text-[#052e16] text-xs font-black flex items-center justify-center gap-1.5 transition-all active:scale-95 shadow-md col-span-2 sm:col-span-1"
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  <span>
+                                    {hasSplitFeeOption
+                                      ? `Pago Tudo (${formatCurrencyBRL(appt.price)}) + Liberar`
+                                      : 'Pago ✓ + Liberar'}
+                                  </span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleApproveWithPaymentMode(appt.id, 'none')}
+                                  className="h-11 md:h-9 px-3 rounded-xl md:rounded-lg bg-[#1D2125] hover:bg-[#272c32] text-[#F3F4F6] border border-white/15 text-xs font-bold flex items-center justify-center gap-1.5 transition-all active:scale-95 shadow-sm col-span-2 sm:col-span-1"
+                                >
+                                  <Unlock className="w-3.5 h-3.5 text-[#F59E0B]" />
+                                  <span>Só Liberar (Local)</span>
+                                </button>
                               </>
                             )}
 
@@ -3058,20 +3301,6 @@ export const AdminPortalScreen: React.FC<AdminPortalScreenProps> = ({
                                 <MessageCircle className="w-3.5 h-3.5 fill-current" />
                                 <span>Confirmar Cliente (Zap)</span>
                               </a>
-                            )}
-
-                            {appt.status !== 'cancelled' && (
-                              <button
-                                onClick={() => handleToggleAdminPaymentStatus(appt.id, isPaid)}
-                                className={`h-11 md:h-9 px-3 rounded-xl md:rounded-lg border text-xs font-bold flex items-center justify-center gap-1.5 transition-all active:scale-95 shadow-sm ${
-                                  isPaid
-                                    ? 'bg-[#86efac]/15 hover:bg-[#86efac]/25 text-[#86efac] border-[#86efac]/40'
-                                    : 'bg-[#F59E0B]/15 hover:bg-[#F59E0B]/25 text-[#FBBF24] border-[#F59E0B]/40'
-                                }`}
-                              >
-                                <CheckCircle2 className="w-3.5 h-3.5" />
-                                <span>{isPaid ? 'Pago ✓' : 'Confirmar Pago'}</span>
-                              </button>
                             )}
 
                             {appt.status === 'confirmed' && (

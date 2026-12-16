@@ -3,7 +3,9 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
+  getDocsFromServer,
   onSnapshot,
   query,
   runTransaction,
@@ -170,6 +172,133 @@ function safeTruncatedJson(data: unknown, maxLen: number, fallbackJson = '[]'): 
   }
 }
 
+function isTransientNetworkError(error: unknown): boolean {
+  const code = (error as { code?: string })?.code || '';
+  const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+  return (
+    code === 'unavailable' ||
+    code === 'deadline-exceeded' ||
+    code === 'aborted' ||
+    msg.includes('offline') ||
+    msg.includes('network') ||
+    msg.includes('failed to get document')
+  );
+}
+
+function parseCatalogDocData(data: Record<string, unknown>, hasDedicated: { services?: boolean; gallery?: boolean; courses?: boolean; pix?: boolean } = {}): PublicCatalogPayload {
+  const parsed: PublicCatalogPayload = {};
+  try {
+    if (typeof data.atelierConfigJson === 'string') {
+      const cfg = JSON.parse(data.atelierConfigJson);
+      if (cfg && typeof cfg === 'object' && Object.keys(cfg).length > 0) {
+        parsed.atelierConfig = cfg;
+      }
+    }
+    if (!hasDedicated.services && typeof data.servicesJson === 'string') {
+      const svcs = JSON.parse(data.servicesJson);
+      if (Array.isArray(svcs) && svcs.length > 0) parsed.services = svcs;
+    }
+    if (typeof data.barbersPublicJson === 'string') {
+      const barbersList = JSON.parse(data.barbersPublicJson);
+      if (Array.isArray(barbersList) && barbersList.length > 0) parsed.barbersPublic = barbersList;
+    }
+    if (!hasDedicated.courses && typeof data.coursesJson === 'string') {
+      parsed.courses = JSON.parse(data.coursesJson);
+    }
+    if (!hasDedicated.gallery && typeof data.galleryItemsJson === 'string') {
+      parsed.galleryItems = JSON.parse(data.galleryItemsJson);
+    }
+    if (typeof data.vipConfigJson === 'string') parsed.vipConfig = JSON.parse(data.vipConfigJson);
+    if (!hasDedicated.pix && typeof data.pixConfigJson === 'string') {
+      const pix = JSON.parse(data.pixConfigJson);
+      if (pix && typeof pix === 'object' && Object.keys(pix).length > 0) {
+        parsed.pixConfig = pix;
+      }
+    }
+    if (typeof data.rewardsJson === 'string') parsed.rewards = JSON.parse(data.rewardsJson);
+    if (typeof data.specialtiesJson === 'string') parsed.specialties = JSON.parse(data.specialtiesJson);
+  } catch (e) {
+    console.warn('Error parsing public catalog JSON:', e);
+  }
+  return parsed;
+}
+
+function parseScheduleDocData(data: Record<string, unknown>): PublicSchedulePayload {
+  const parsed: PublicSchedulePayload = {};
+  if (Array.isArray(data.baseTimeSlots)) {
+    parsed.baseTimeSlots = data.baseTimeSlots.filter((s): s is string => typeof s === 'string');
+  }
+  if (typeof data.blockedSlotsJson === 'string') {
+    try {
+      parsed.blockedSlots = JSON.parse(data.blockedSlotsJson);
+    } catch {
+      // ignore
+    }
+  }
+  if (Array.isArray(data.bookedSlotKeys)) {
+    parsed.bookedSlotKeys = data.bookedSlotKeys.filter((s): s is string => typeof s === 'string');
+  }
+  return parsed;
+}
+
+export async function refreshPublicStorefrontFromServer(): Promise<{
+  catalog: PublicCatalogPayload;
+  schedule: PublicSchedulePayload;
+}> {
+  const catalogMerged: PublicCatalogPayload = {};
+  let scheduleMerged: PublicSchedulePayload = {};
+  const [catalogSnap, servicesSnap, gallerySnap, coursesSnap, pixSnap, scheduleSnap] =
+    await Promise.all([
+      getDocFromServer(doc(db, 'public_storefront', 'catalog')).catch(() => null),
+      getDocFromServer(doc(db, 'public_storefront', 'services')).catch(() => null),
+      getDocFromServer(doc(db, 'public_storefront', 'gallery')).catch(() => null),
+      getDocFromServer(doc(db, 'public_storefront', 'courses')).catch(() => null),
+      getDocFromServer(doc(db, 'public_storefront', 'pix')).catch(() => null),
+      getDocFromServer(doc(db, 'public_storefront', 'schedule')).catch(() => null),
+    ]);
+
+  if (catalogSnap?.exists()) {
+    Object.assign(catalogMerged, parseCatalogDocData(catalogSnap.data()));
+  }
+  if (servicesSnap?.exists() && typeof servicesSnap.data().servicesJson === 'string') {
+    try {
+      const svcs = JSON.parse(servicesSnap.data().servicesJson);
+      if (Array.isArray(svcs)) catalogMerged.services = svcs;
+    } catch {
+      // ignore
+    }
+  }
+  if (gallerySnap?.exists() && typeof gallerySnap.data().galleryItemsJson === 'string') {
+    try {
+      const gallery = JSON.parse(gallerySnap.data().galleryItemsJson);
+      if (Array.isArray(gallery)) catalogMerged.galleryItems = gallery;
+    } catch {
+      // ignore
+    }
+  }
+  if (coursesSnap?.exists() && typeof coursesSnap.data().coursesJson === 'string') {
+    try {
+      const courses = JSON.parse(coursesSnap.data().coursesJson);
+      if (Array.isArray(courses)) catalogMerged.courses = courses;
+    } catch {
+      // ignore
+    }
+  }
+  if (pixSnap?.exists() && typeof pixSnap.data().pixConfigJson === 'string') {
+    try {
+      const pixConfig = JSON.parse(pixSnap.data().pixConfigJson);
+      if (pixConfig && typeof pixConfig === 'object') catalogMerged.pixConfig = pixConfig;
+    } catch {
+      // ignore
+    }
+  }
+  if (scheduleSnap?.exists()) {
+    scheduleMerged = parseScheduleDocData(scheduleSnap.data());
+  }
+
+  return { catalog: catalogMerged, schedule: scheduleMerged };
+}
+
 export function subscribePublicStorefront(callbacks: {
   onCatalog: (payload: PublicCatalogPayload) => void;
   onSchedule: (payload: PublicSchedulePayload) => void;
@@ -223,6 +352,10 @@ export function subscribePublicStorefront(callbacks: {
       callbacks.onCatalog(parsed);
     },
     (error) => {
+      if (isTransientNetworkError(error)) {
+        console.warn('Aviso temporário de rede em public_storefront/catalog:', error);
+        return;
+      }
       handleFirestoreError(error, OperationType.GET, 'public_storefront/catalog');
     }
   );
@@ -337,6 +470,10 @@ export function subscribePublicStorefront(callbacks: {
       callbacks.onSchedule(parsed);
     },
     (error) => {
+      if (isTransientNetworkError(error)) {
+        console.warn('Aviso temporário de rede em public_storefront/schedule:', error);
+        return;
+      }
       handleFirestoreError(error, OperationType.GET, 'public_storefront/schedule');
     }
   );
@@ -788,10 +925,14 @@ export async function findClientByCredentialsInCloud(params: {
   return null;
 }
 
-export async function fetchClientAppointmentsInCloud(clientId?: string | null): Promise<Appointment[]> {
+export async function fetchClientAppointmentsInCloud(
+  clientId?: string | null,
+  forceServer = false
+): Promise<Appointment[]> {
   if (!isDeterministicClientCloudId(clientId)) return [];
   try {
-    const snap = await getDocs(collection(db, 'clients', clientId!, 'my_appointments'));
+    const ref = collection(db, 'clients', clientId!, 'my_appointments');
+    const snap = forceServer ? await getDocsFromServer(ref) : await getDocs(ref);
     const list = snap.docs.map((d) => mapDocToAppointment(d.data(), d.id));
     list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
     return list;
@@ -1005,6 +1146,27 @@ export async function incrementClientPointsInCloud(
   }
 }
 
+export async function ensureClientProfileExistsInCloud(
+  clientOwner: ClientUser,
+  barbers: Barber[]
+): Promise<string> {
+  const uid =
+    auth.currentUser?.emailVerified && auth.currentUser?.uid
+      ? auth.currentUser.uid
+      : isDeterministicClientCloudId(clientOwner?.id)
+      ? clientOwner.id
+      : getClientPrimaryCloudId(clientOwner);
+  if (!uid) return '';
+
+  if (isDeterministicClientCloudId(uid)) {
+    const snap = await getDoc(doc(db, 'clients', uid)).catch(() => null);
+    if (!snap || !snap.exists()) {
+      await upsertClientProfileInCloud({ ...clientOwner, id: uid }, barbers);
+    }
+  }
+  return uid;
+}
+
 export async function createAppointmentInCloud(
   appt: Appointment,
   barbers: Barber[],
@@ -1021,10 +1183,7 @@ export async function createAppointmentInCloud(
   if (!uid) return;
 
   if (clientOwner && isDeterministicClientCloudId(uid)) {
-    const snap = await getDoc(doc(db, 'clients', uid)).catch(() => null);
-    if (!snap || !snap.exists()) {
-      await upsertClientProfileInCloud({ ...clientOwner, id: uid }, barbers);
-    }
+    await ensureClientProfileExistsInCloud({ ...clientOwner, id: uid }, barbers);
   }
 
   const docId = sanitizeFirestoreId(appt.id);
@@ -1502,6 +1661,169 @@ function mapDocToAppointment(data: Record<string, unknown>, id: string): Appoint
   };
 }
 
+function mapDocToBarberNotification(data: Record<string, unknown>, id: string): BarberNotification {
+  return {
+    id,
+    barberId: String(data.barberId || ''),
+    appointmentId: String(data.appointmentId || ''),
+    clientName: String(data.clientName || ''),
+    clientPhone: String(data.clientPhone || ''),
+    serviceName: String(data.serviceName || ''),
+    date: String(data.date || ''),
+    dateFormatted: String(data.dateFormatted || ''),
+    time: String(data.time || ''),
+    price: Number(data.price || 0),
+    clientPaymentChoice:
+      data.clientPaymentChoice === 'paid_with_receipt' || data.clientPaymentChoice === 'not_paid'
+        ? data.clientPaymentChoice
+        : undefined,
+    paymentSummary: typeof data.paymentSummary === 'string' ? data.paymentSummary : undefined,
+    read: Boolean(data.read),
+    createdAt: String(data.createdAt || new Date().toISOString()),
+  };
+}
+
+function mapDocToVipSubscriber(data: Record<string, unknown>, id: string): VipSubscriber {
+  return {
+    id,
+    clientName: String(data.clientName || ''),
+    clientPhone: String(data.clientPhone || ''),
+    clientEmail: typeof data.clientEmail === 'string' ? data.clientEmail : undefined,
+    planId: String(data.planId || 'bronze'),
+    status: (data.status as VipSubscriber['status']) || 'active',
+    startedAt: String(data.startedAt || ''),
+    validUntil: typeof data.validUntil === 'string' ? data.validUntil : undefined,
+    paymentMethod: typeof data.paymentMethod === 'string' ? data.paymentMethod : undefined,
+    notes: typeof data.notes === 'string' ? data.notes : undefined,
+  };
+}
+
+function mapDocToBlockedClient(data: Record<string, unknown>, id: string): BlockedClient {
+  return {
+    id,
+    name: String(data.name || ''),
+    phone: String(data.phone || ''),
+    email: typeof data.email === 'string' ? data.email : undefined,
+    reason: (data.reason as BlockedClient['reason']) || 'outro',
+    reasonDetails: typeof data.reasonDetails === 'string' ? data.reasonDetails : undefined,
+    blockedBy: String(data.blockedBy || ''),
+    blockedAt: String(data.blockedAt || ''),
+  };
+}
+
+function mapDocToClientPhoto(data: Record<string, unknown>, id: string): GalleryItem {
+  return {
+    id,
+    title: String(data.title || 'Corte no Perfil'),
+    category: 'fade',
+    barberName: String(data.barberName || 'Barbeiro'),
+    technique: 'Atendimento em Salão',
+    description: `Foto enviada para ${String(data.clientName || 'Cliente')}`,
+    imageUrl: String(data.imageUrl || ''),
+    likesCount: 0,
+    tags: ['Perfil do Cliente'],
+    clientName: String(data.clientName || ''),
+    clientPhone: String(data.clientPhone || ''),
+  };
+}
+
+export interface ServerRefreshResult {
+  ownClientProfile?: ClientUser | null;
+  clients?: ClientUser[];
+  appointments?: Appointment[];
+  vipSubscribers?: VipSubscriber[];
+  blockedClients?: BlockedClient[];
+  notifications?: BarberNotification[];
+  clientPhotos?: GalleryItem[];
+}
+
+export async function refreshAuthenticatedUserDataFromServer(params: {
+  uid: string;
+  email: string;
+  isStaffOrAdmin: boolean;
+}): Promise<ServerRefreshResult> {
+  const normalizedEmail = params.email.trim().toLowerCase();
+  const isAdmin = isBootstrappedAdminEmail(normalizedEmail);
+  const result: ServerRefreshResult = {};
+
+  const ownSnap = await getDocFromServer(doc(db, 'clients', params.uid)).catch(() => null);
+  if (ownSnap?.exists()) {
+    const mapped = mapDocToClientUser(ownSnap.data(), ownSnap.id);
+    if (mapped.phone.replace(/\D/g, '').length >= 8 || (mapped.email && mapped.email.includes('@'))) {
+      result.ownClientProfile = mapped;
+    }
+  }
+
+  if (isAdmin || params.isStaffOrAdmin) {
+    const clientsQ = isAdmin
+      ? query(collection(db, 'clients'))
+      : query(collection(db, 'clients'), where('staffEmails', 'array-contains', normalizedEmail));
+    const apptsQ = isAdmin
+      ? query(collection(db, 'appointments'))
+      : query(collection(db, 'appointments'), where('staffEmails', 'array-contains', normalizedEmail));
+    const vipQ = isAdmin
+      ? query(collection(db, 'vip_subscribers'))
+      : query(collection(db, 'vip_subscribers'), where('staffEmails', 'array-contains', normalizedEmail));
+    const blockedQ = isAdmin
+      ? query(collection(db, 'blocked_clients'))
+      : query(collection(db, 'blocked_clients'), where('staffEmails', 'array-contains', normalizedEmail));
+    const notifQ = isAdmin
+      ? query(collection(db, 'notifications'))
+      : query(collection(db, 'notifications'), where('staffEmails', 'array-contains', normalizedEmail));
+    const photosQ = isAdmin
+      ? query(collection(db, 'client_photos'))
+      : query(collection(db, 'client_photos'), where('staffEmails', 'array-contains', normalizedEmail));
+
+    const [clientsSnap, apptsSnap, vipSnap, blockedSnap, notifSnap, photosSnap] = await Promise.all([
+      getDocsFromServer(clientsQ),
+      getDocsFromServer(apptsQ),
+      getDocsFromServer(vipQ),
+      getDocsFromServer(blockedQ),
+      getDocsFromServer(notifQ),
+      getDocsFromServer(photosQ),
+    ]);
+
+    result.clients = clientsSnap.docs.map((d) => mapDocToClientUser(d.data(), d.id));
+    result.appointments = apptsSnap.docs
+      .map((d) => mapDocToAppointment(d.data(), d.id))
+      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+    result.vipSubscribers = vipSnap.docs.map((d) => mapDocToVipSubscriber(d.data(), d.id));
+    result.blockedClients = blockedSnap.docs.map((d) => mapDocToBlockedClient(d.data(), d.id));
+    result.notifications = notifSnap.docs
+      .map((d) => mapDocToBarberNotification(d.data(), d.id))
+      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+    result.clientPhotos = photosSnap.docs.map((d) => mapDocToClientPhoto(d.data(), d.id));
+  } else {
+    const apptsQ = query(collection(db, 'appointments'), where('ownerUid', '==', params.uid));
+    const vipQ = query(collection(db, 'vip_subscribers'), where('ownerUid', '==', params.uid));
+    const photosQ = query(collection(db, 'client_photos'), where('ownerUid', '==', params.uid));
+
+    const [apptsSnap, vipSnap, vipEmailSnap, photosSnap] = await Promise.all([
+      getDocsFromServer(apptsQ),
+      getDocsFromServer(vipQ),
+      normalizedEmail
+        ? getDocsFromServer(
+            query(collection(db, 'vip_subscribers'), where('clientEmail', '==', normalizedEmail))
+          ).catch(() => null)
+        : Promise.resolve(null),
+      getDocsFromServer(photosQ),
+    ]);
+
+    result.appointments = apptsSnap.docs
+      .map((d) => mapDocToAppointment(d.data(), d.id))
+      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+    const vipMap = new Map<string, VipSubscriber>();
+    for (const d of vipSnap.docs) vipMap.set(d.id, mapDocToVipSubscriber(d.data(), d.id));
+    if (vipEmailSnap) {
+      for (const d of vipEmailSnap.docs) vipMap.set(d.id, mapDocToVipSubscriber(d.data(), d.id));
+    }
+    result.vipSubscribers = Array.from(vipMap.values());
+    result.clientPhotos = photosSnap.docs.map((d) => mapDocToClientPhoto(d.data(), d.id));
+  }
+
+  return result;
+}
+
 export function subscribeAuthenticatedUserData(params: {
   uid: string;
   email: string;
@@ -1518,6 +1840,14 @@ export function subscribeAuthenticatedUserData(params: {
   const isAdmin = isBootstrappedAdminEmail(normalizedEmail);
   const unsubs: Unsubscribe[] = [];
 
+  const handleListenerError = (err: unknown, op: OperationType, path: string) => {
+    if (isTransientNetworkError(err)) {
+      console.warn(`Aviso temporário de conexão (${path}):`, err);
+      return;
+    }
+    handleFirestoreError(err, op, path);
+  };
+
   // Always hydrate own client profile so returning Google users (including owner/barbers) never lose phone/name on a new device
   unsubs.push(
     onSnapshot(
@@ -1532,7 +1862,7 @@ export function subscribeAuthenticatedUserData(params: {
         }
         params.onOwnClientProfile(null);
       },
-      (error) => handleFirestoreError(error, OperationType.GET, `clients/${params.uid}`)
+      (error) => handleListenerError(error, OperationType.GET, `clients/${params.uid}`)
     )
   );
 
@@ -1546,7 +1876,7 @@ export function subscribeAuthenticatedUserData(params: {
         (snap) => {
           params.onClients(snap.docs.map((d) => mapDocToClientUser(d.data(), d.id)));
         },
-        (error) => handleFirestoreError(error, OperationType.LIST, 'clients')
+        (error) => handleListenerError(error, OperationType.LIST, 'clients')
       )
     );
 
@@ -1561,7 +1891,7 @@ export function subscribeAuthenticatedUserData(params: {
           list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
           params.onAppointments(list);
         },
-        (error) => handleFirestoreError(error, OperationType.LIST, 'appointments')
+        (error) => handleListenerError(error, OperationType.LIST, 'appointments')
       )
     );
 
@@ -1590,7 +1920,7 @@ export function subscribeAuthenticatedUserData(params: {
             })
           );
         },
-        (error) => handleFirestoreError(error, OperationType.LIST, 'vip_subscribers')
+        (error) => handleListenerError(error, OperationType.LIST, 'vip_subscribers')
       )
     );
 
@@ -1602,22 +1932,10 @@ export function subscribeAuthenticatedUserData(params: {
         blockedQ,
         (snap) => {
           params.onBlockedClients(
-            snap.docs.map((d) => {
-              const data = d.data();
-              return {
-                id: d.id,
-                name: String(data.name || ''),
-                phone: String(data.phone || ''),
-                email: typeof data.email === 'string' ? data.email : undefined,
-                reason: (data.reason as BlockedClient['reason']) || 'outro',
-                reasonDetails: typeof data.reasonDetails === 'string' ? data.reasonDetails : undefined,
-                blockedBy: String(data.blockedBy || ''),
-                blockedAt: String(data.blockedAt || ''),
-              };
-            })
+            snap.docs.map((d) => mapDocToBlockedClient(d.data(), d.id))
           );
         },
-        (error) => handleFirestoreError(error, OperationType.LIST, 'blocked_clients')
+        (error) => handleListenerError(error, OperationType.LIST, 'blocked_clients')
       )
     );
 
@@ -1628,33 +1946,12 @@ export function subscribeAuthenticatedUserData(params: {
       onSnapshot(
         notifQ,
         (snap) => {
-          const list: BarberNotification[] = snap.docs.map((d) => {
-            const data = d.data();
-            return {
-              id: d.id,
-              barberId: String(data.barberId || ''),
-              appointmentId: String(data.appointmentId || ''),
-              clientName: String(data.clientName || ''),
-              clientPhone: String(data.clientPhone || ''),
-              serviceName: String(data.serviceName || ''),
-              date: String(data.date || ''),
-              dateFormatted: String(data.dateFormatted || ''),
-              time: String(data.time || ''),
-              price: Number(data.price || 0),
-              clientPaymentChoice:
-                data.clientPaymentChoice === 'paid_with_receipt' || data.clientPaymentChoice === 'not_paid'
-                  ? data.clientPaymentChoice
-                  : undefined,
-              paymentSummary:
-                typeof data.paymentSummary === 'string' ? data.paymentSummary : undefined,
-              read: Boolean(data.read),
-              createdAt: String(data.createdAt || new Date().toISOString()),
-            };
-          });
-          list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+          const list: BarberNotification[] = snap.docs
+            .map((d) => mapDocToBarberNotification(d.data(), d.id))
+            .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
           params.onNotifications(list);
         },
-        (error) => handleFirestoreError(error, OperationType.LIST, 'notifications')
+        (error) => handleListenerError(error, OperationType.LIST, 'notifications')
       )
     );
 
@@ -1684,7 +1981,7 @@ export function subscribeAuthenticatedUserData(params: {
             })
           );
         },
-        (error) => handleFirestoreError(error, OperationType.LIST, 'client_photos')
+        (error) => handleListenerError(error, OperationType.LIST, 'client_photos')
       )
     );
   } else {
@@ -1697,7 +1994,7 @@ export function subscribeAuthenticatedUserData(params: {
           list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
           params.onAppointments(list);
         },
-        (error) => handleFirestoreError(error, OperationType.LIST, 'appointments')
+        (error) => handleListenerError(error, OperationType.LIST, 'appointments')
       )
     );
 
@@ -1710,31 +2007,16 @@ export function subscribeAuthenticatedUserData(params: {
       }
       params.onVipSubscribers(Array.from(mergedMap.values()));
     };
-    const mapVipDoc = (d: { id: string; data: () => Record<string, unknown> }): VipSubscriber => {
-      const data = d.data();
-      return {
-        id: d.id,
-        clientName: String(data.clientName || ''),
-        clientPhone: String(data.clientPhone || ''),
-        clientEmail: typeof data.clientEmail === 'string' ? data.clientEmail : undefined,
-        planId: String(data.planId || 'bronze'),
-        status: (data.status as VipSubscriber['status']) || 'active',
-        startedAt: String(data.startedAt || ''),
-        validUntil: typeof data.validUntil === 'string' ? data.validUntil : undefined,
-        paymentMethod: typeof data.paymentMethod === 'string' ? data.paymentMethod : undefined,
-        notes: typeof data.notes === 'string' ? data.notes : undefined,
-      };
-    };
 
     const vipQ = query(collection(db, 'vip_subscribers'), where('ownerUid', '==', params.uid));
     unsubs.push(
       onSnapshot(
         vipQ,
         (snap) => {
-          vipByOwner = snap.docs.map((d) => mapVipDoc(d));
+          vipByOwner = snap.docs.map((d) => mapDocToVipSubscriber(d.data(), d.id));
           emitMergedClientVips();
         },
-        (error) => handleFirestoreError(error, OperationType.LIST, 'vip_subscribers')
+        (error) => handleListenerError(error, OperationType.LIST, 'vip_subscribers')
       )
     );
 
@@ -1747,10 +2029,10 @@ export function subscribeAuthenticatedUserData(params: {
         onSnapshot(
           vipEmailQ,
           (snap) => {
-            vipByEmail = snap.docs.map((d) => mapVipDoc(d));
+            vipByEmail = snap.docs.map((d) => mapDocToVipSubscriber(d.data(), d.id));
             emitMergedClientVips();
           },
-          (error) => handleFirestoreError(error, OperationType.LIST, 'vip_subscribers')
+          (error) => handleListenerError(error, OperationType.LIST, 'vip_subscribers')
         )
       );
     }
@@ -1761,25 +2043,10 @@ export function subscribeAuthenticatedUserData(params: {
         photosQ,
         (snap) => {
           params.onClientPhotos(
-            snap.docs.map((d) => {
-              const data = d.data();
-              return {
-                id: d.id,
-                title: String(data.title || 'Corte no Perfil'),
-                category: 'fade',
-                barberName: String(data.barberName || 'Barbeiro'),
-                technique: 'Atendimento em Salão',
-                description: `Foto enviada para ${String(data.clientName || 'Cliente')}`,
-                imageUrl: String(data.imageUrl || ''),
-                likesCount: 0,
-                tags: ['Perfil do Cliente'],
-                clientName: String(data.clientName || ''),
-                clientPhone: String(data.clientPhone || ''),
-              };
-            })
+            snap.docs.map((d) => mapDocToClientPhoto(d.data(), d.id))
           );
         },
-        (error) => handleFirestoreError(error, OperationType.LIST, 'client_photos')
+        (error) => handleListenerError(error, OperationType.LIST, 'client_photos')
       )
     );
   }
